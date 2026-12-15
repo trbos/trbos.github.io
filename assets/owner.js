@@ -545,7 +545,7 @@
     section.className = 'owner-boosts';
     section.hidden = true;
     section.innerHTML = '<div><h2>PolyTrack</h2><span class="online-count"></span><button type="button">Refresh</button></div>' +
-      '<p>Boosts apply in solo runs.</p><div class="owner-boost-settings">' +
+      '<p>Boosted runs are excluded from records and leaderboards.</p><div class="owner-boost-settings">' +
       '<label>Duration (seconds)<input type="number" name="boostSeconds" min="1" max="30" step="1" value="5" required></label>' +
       '<label>Boost multiplier (×)<input type="number" name="boostPower" min="1.1" max="3" step="0.1" value="1.5" required></label>' +
       '</div><ul aria-label="Online players"></ul><p role="status"></p>';
