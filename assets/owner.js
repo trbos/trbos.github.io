@@ -549,7 +549,7 @@
     fields.history.before(section);
     const refresh = section.querySelector('button'), list = section.querySelector('ul');
     const message = section.querySelector('[role=status]'), count = section.querySelector('.online-count');
-    const states = { online:'Online', racing:'Racing', boosted:'Boosted' };
+    const states = { online:'Online', racing:'Racing', boosted:'Boosted', queued:'Boost ready' };
     function showPlayers(drivers) {
       if (!Array.isArray(drivers)) throw new RequestError();
       const players = drivers.filter(d => /^[0-9a-f-]{36}$/.test(d?.id) &&
@@ -563,7 +563,7 @@
         info.append(name,detail);
         row.dataset.id = entry.id;
         row.append(info);
-        if (entry.state === 'racing') {
+        if (entry.state === 'online' || entry.state === 'racing') {
           const button = document.createElement('button');
           button.type = 'button'; button.textContent = 'Boost';
           button.setAttribute('aria-label', 'Boost ' + entry.name + ' #' + entry.id.slice(0,4));
@@ -604,23 +604,32 @@
         if (current !== ticket) return;
         if (driver) {
           if (result?.sent !== true) throw new RequestError();
-          message.textContent = 'Boosted ' + driver.name + '.';
+          message.textContent = result.queued ? 'Boost ready for ' + driver.name + '.' : 'Boosted ' + driver.name + '.';
           const row = list.querySelector('[data-id="' + driver.id + '"]');
           row.querySelector('button').remove();
-          row.querySelector('small').textContent = 'Boosted · #' + driver.id.slice(0,4);
+          row.querySelector('small').textContent = (result.queued ? states.queued : states.boosted) + ' · #' + driver.id.slice(0,4);
         } else showPlayers(result?.drivers);
       } catch (error) {
         if (current !== ticket) return;
         if ([401,403].includes(error.status)) { forget(); status(errorText(error)); return; }
-        count.textContent = '';
-        message.textContent = error.code === 'not_confirmed' ? 'Boost not confirmed.' :
-          error.status === 409 ? 'Driver unavailable. Refresh and retry.' : 'Players unavailable. Retry.';
-        list.replaceChildren();
+        if (driver && error.status === 409) {
+          const row = list.querySelector('[data-id="' + driver.id + '"]');
+          if (error.code === 'already_granted') {
+            row.querySelector('button')?.remove();
+            message.textContent = driver.name + ' already has a boost.';
+          } else {
+            row.remove();
+            count.textContent = list.children.length + ' online';
+            message.textContent = driver.name + ' disconnected.';
+          }
+        } else {
+          message.textContent = 'Reconnecting…';
+        }
       } finally {
         if (current === ticket) {
           sending = false; refresh.disabled = false;
           for (const button of list.querySelectorAll('button')) button.disabled = false;
-          timer = setTimeout(() => void run(), driver ? 5500 : 5000);
+          timer = setTimeout(() => void run(), driver ? 2000 : 5000);
         }
       }
     }

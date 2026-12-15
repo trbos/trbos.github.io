@@ -215,11 +215,23 @@
         transform-origin: top left;
       }
 
+      .trbos-driver-id {
+        position: fixed;
+        z-index: 49;
+        right: max(14px, env(safe-area-inset-right));
+        top: max(12px, env(safe-area-inset-top));
+        padding: 4px 7px;
+        border-radius: 4px;
+        font: 600 13px monospace;
+        color: #fff;
+        background: #091b448f;
+        pointer-events: none;
+      }
       .trbos-boost {
         position: fixed;
         z-index: 50;
         top: max(12px, env(safe-area-inset-top));
-        right: max(16px, env(safe-area-inset-right));
+        right: calc(max(14px, env(safe-area-inset-right)) + 66px);
         transform: skewX(-10deg);
         padding: 6px 16px;
         border-left: 4px solid #8ffff3;
@@ -265,7 +277,7 @@
       } catch { window.polytrackCloudBackupInitialEntries = null; }
       await loadScript('./error_screen.bundle.js');
       await import('./other-track-ratings.js');
-      await loadScript('./speed-boost.js?v=1').catch(() => {});
+      await loadScript('./speed-boost.js?v=2').catch(() => {});
       await loadScript('./main.bundle.js?v=boost-1');
       void import('./cloud-backup.js?v=github-port-1').catch(() => {});
       }

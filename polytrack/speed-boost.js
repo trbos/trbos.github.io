@@ -5,6 +5,11 @@
   // A tab has a temporary ID. No account token, save, or backup ID leaves the game.
   const id = crypto.randomUUID();
   let driver, badge, poll, retry, sequence = 0, lastState, receipt;
+  let queued = false;
+  const tag = document.createElement('div');
+  tag.className = 'trbos-driver-id';
+  tag.textContent = '#' + id.slice(0,4);
+  document.body.append(tag);
   function driverName() {
     try {
       const slot = localStorage.getItem('polytrack_v5_prod_user_slot') || '0';
@@ -13,7 +18,9 @@
     } catch { return 'Guest'; }
   }
   function state() {
-    return !driver || document.hidden ? 'online' : driver.remaining ? 'boosted' : 'racing';
+    if (queued) return 'queued';
+    if (driver?.remaining) return 'boosted';
+    return !driver || document.hidden ? 'online' : 'racing';
   }
   function stop() {
     clearTimeout(retry);
@@ -34,14 +41,14 @@
         referrerPolicy: 'no-referrer', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action:'presence', id, sequence:++sequence,
-          state:lastState, name:driverName(), receipt })
+          state:lastState, name:driverName(), canQueue:true, receipt })
       });
       if (!response.ok) throw Error();
       const result = await response.json();
-      if (poll === controller && typeof result.boost === 'string' && state() === 'racing') {
+      if (poll === controller && typeof result.boost === 'string' && result.boost !== receipt) {
         receipt = result.boost;
-        driver.worker.postMessage({ messageType:'trbos:boost', carId:driver.carId });
-        delay = 1500; // Retry presence if the car disappears before activation.
+        queued = true;
+        update();
       }
     } catch { delay = 5000; }
     finally {
@@ -57,7 +64,10 @@
     void listen();
   }
   function update() {
-    if (!driver?.remaining) {
+    if (queued && driver && !driver.remaining && !document.hidden) {
+      driver.worker.postMessage({ messageType:'trbos:boost', carId:driver.carId });
+    }
+    if (!queued && !driver?.remaining) {
       badge?.remove();
       badge = null;
       receipt = undefined;
@@ -67,14 +77,17 @@
         badge.className = 'trbos-boost';
         document.body.append(badge);
       }
-      badge.textContent = 'BOOST 1.5×  ·  ' + Math.ceil(driver.remaining / 1000) + 's';
+      badge.textContent = queued ? 'BOOST READY' : 'BOOST 1.5×  ·  ' + Math.ceil(driver.remaining / 1000) + 's';
     }
+    // Let a moving car confirm activation directly, without a second network round trip.
+    if (queued && driver && !document.hidden) return;
     if (state() !== lastState) reconnect();
   }
   window.connectPolyTrackBoosts = worker => {
     function onDriver({ data }) {
       if (data?.messageType !== 'trbos:driver') return;
       if (!data.active && (worker !== driver?.worker || data.carId !== driver.carId)) return;
+      if (data.active && data.remaining > 0) queued = false;
       driver = data.active ? { worker, carId:data.carId, remaining:data.remaining } : null;
       update();
     }
