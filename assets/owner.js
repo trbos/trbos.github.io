@@ -173,7 +173,7 @@
       }
       if (data?.owner !== true || !configOrigin(data,'browser') || !configOrigin(data,'polytrack')) throw new RequestError(403);
       if (version !== epoch) return false;
-      session = next; verified = true; publishConfig(data); announceOwner(true); return true;
+      session = {...next,boostOrigin:configOrigin(data,'polytrack')}; verified = true; publishConfig(data); announceOwner(true); return true;
     })();
     ownerCheck = {version,promise};
     void promise.finally(() => {if (ownerCheck?.promise === promise) ownerCheck = null;}).catch(() => {});
@@ -200,6 +200,7 @@
   function render() {
     if (!fields) return;
     host.hidden = currentRoute !== 'owner'; fields.login.hidden = verified; fields.controls.hidden = !verified;
+    fields.showBoosts(verified && currentRoute === 'owner');
     fields.history.hidden = !verified; backups?.setOwner(verified); gameRequests?.setOwner(verified);
     for (const field of [fields.username,fields.pin,fields.signin,fields.name,fields.auto]) field.disabled = busy;
     fields.name.readOnly = pending?.target === selectedTarget;
@@ -539,6 +540,101 @@
     } catch(error) {if(version===epoch&&[401,403].includes(error.status))forget();throw error;}
   }
 
+  function mountBoosts() {
+    const section = document.createElement('section');
+    section.className = 'owner-boosts';
+    section.hidden = true;
+    section.innerHTML = '<div><h2>PolyTrack</h2><span class="online-count"></span><button type="button">Refresh</button></div>' +
+      '<p>Speed boost · 1.5× for 5 seconds</p><ul aria-label="Online players"></ul><p role="status"></p>';
+    fields.history.before(section);
+    const refresh = section.querySelector('button'), list = section.querySelector('ul');
+    const message = section.querySelector('[role=status]'), count = section.querySelector('.online-count');
+    const states = { online:'Online', racing:'Racing', boosted:'Boosted' };
+    function showPlayers(drivers) {
+      if (!Array.isArray(drivers)) throw new RequestError();
+      const players = drivers.filter(d => /^[0-9a-f-]{36}$/.test(d?.id) &&
+        typeof d.name === 'string' && Object.hasOwn(states,d.state));
+      players.sort((a,b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+      const rows = players.map(entry => {
+        const row = document.createElement('li'), info = document.createElement('span');
+        const name = document.createElement('bdi'), detail = document.createElement('small');
+        name.textContent = entry.name;
+        detail.textContent = states[entry.state] + ' · #' + entry.id.slice(0,4);
+        info.append(name,detail);
+        row.dataset.id = entry.id;
+        row.append(info);
+        if (entry.state === 'racing') {
+          const button = document.createElement('button');
+          button.type = 'button'; button.textContent = 'Boost';
+          button.setAttribute('aria-label', 'Boost ' + entry.name + ' #' + entry.id.slice(0,4));
+          button.addEventListener('click', () => void run(entry));
+          row.append(button);
+        }
+        return row;
+      });
+      count.textContent = rows.length + ' online';
+      // Keep keyboard focus and scroll position on unchanged automatic refreshes.
+      const focused = list.contains(document.activeElement) ? document.activeElement.closest('li').dataset.id : null;
+      list.replaceChildren(...rows);
+      if (focused) list.querySelector('[data-id="' + focused + '"] button')?.focus({preventScroll:true});
+      message.textContent = rows.length ? '' : 'No players online.';
+    }
+    let timer, ticket = 0, sending = false;
+
+    async function run(driver) {
+      if (section.hidden || sending || document.hidden) return;
+      const version = epoch, current = ++ticket;
+      clearTimeout(timer);
+      refresh.disabled = true;
+      if (driver) {
+        sending = true;
+        for (const button of list.querySelectorAll('button')) button.disabled = true;
+        message.textContent = 'Sending…';
+      }
+      try {
+        if (!session || !verified) throw new RequestError(401);
+        if (session.expiresAt <= Date.now()/1000 + 60 || session.boostOrigin !== origins.polytrack) {
+          if (!await checkOwner(session,version) || current !== ticket) return;
+        }
+        // Only the authenticated site-control response can select the destination.
+        const result = await request(session.boostOrigin + '/polytrack/boosts', {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer ' + session.accessToken},
+          body:JSON.stringify(driver ? {action:'boost', id:driver.id} : {action:'list'})
+        });
+        if (current !== ticket) return;
+        if (driver) {
+          if (result?.sent !== true) throw new RequestError();
+          message.textContent = 'Boosted ' + driver.name + '.';
+          const row = list.querySelector('[data-id="' + driver.id + '"]');
+          row.querySelector('button').remove();
+          row.querySelector('small').textContent = 'Boosted · #' + driver.id.slice(0,4);
+        } else showPlayers(result?.drivers);
+      } catch (error) {
+        if (current !== ticket) return;
+        if ([401,403].includes(error.status)) { forget(); status(errorText(error)); return; }
+        count.textContent = '';
+        message.textContent = error.code === 'not_confirmed' ? 'Boost not confirmed.' :
+          error.status === 409 ? 'Driver unavailable. Refresh and retry.' : 'Players unavailable. Retry.';
+        list.replaceChildren();
+      } finally {
+        if (current === ticket) {
+          sending = false; refresh.disabled = false;
+          for (const button of list.querySelectorAll('button')) button.disabled = false;
+          timer = setTimeout(() => void run(), driver ? 5500 : 5000);
+        }
+      }
+    }
+    refresh.addEventListener('click', () => void run());
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) void run(); });
+    return enabled => {
+      if (enabled === !section.hidden) return;
+      section.hidden = !enabled;
+      ++ticket; clearTimeout(timer); sending = false; refresh.disabled = false;
+      list.replaceChildren(); message.textContent = ''; count.textContent = '';
+      if (enabled) void run();
+    };
+  }
+
   function mount(container) {
     if (!(container instanceof HTMLElement)) throw new TypeError('Owner panel needs a container');
     if (host === container) {render();return container;}
@@ -559,6 +655,7 @@
       rotate:controls.querySelector('button[type=submit]'),auto:controls.elements.automatic,targets:[...controls.querySelectorAll('[data-target]')],
       recover:controls.querySelector('.site-owner-recover'),status:host.querySelector('.site-owner-status'),history:host.querySelector('.site-owner-log')
     };
+    fields.showBoosts = mountBoosts();
     login.addEventListener('submit',signin); controls.addEventListener('submit',rotate);
     for (const button of fields.targets) button.addEventListener('click',() => selectTarget(button.dataset.target));
     fields.recover.addEventListener('click',() => {if (!busy && pending) {recoveryAt = 0;void performRotation(pending.name,pending.automatic,true,pending.target);}});

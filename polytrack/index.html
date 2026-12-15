@@ -215,6 +215,20 @@
         transform-origin: top left;
       }
 
+      .trbos-boost {
+        position: fixed;
+        z-index: 50;
+        top: max(12px, env(safe-area-inset-top));
+        right: max(16px, env(safe-area-inset-right));
+        transform: skewX(-10deg);
+        padding: 6px 16px;
+        border-left: 4px solid #8ffff3;
+        background: #091b44eb;
+        color: #8ffff3;
+        font: bold clamp(13px, 2vw, 22px) sans-serif;
+        white-space: nowrap;
+        pointer-events: none;
+      }
     </style>
     <script>
       window.polytrackModConfiguration = { unblocked: false };
@@ -251,7 +265,8 @@
       } catch { window.polytrackCloudBackupInitialEntries = null; }
       await loadScript('./error_screen.bundle.js');
       await import('./other-track-ratings.js');
-      await loadScript('./main.bundle.js');
+      await loadScript('./speed-boost.js?v=1').catch(() => {});
+      await loadScript('./main.bundle.js?v=boost-1');
       void import('./cloud-backup.js?v=github-port-1').catch(() => {});
       }
       }
