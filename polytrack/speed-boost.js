@@ -5,7 +5,7 @@
   // A tab has a temporary ID. No account token, save, or backup ID leaves the game.
   const id = crypto.randomUUID();
   let driver, badge, poll, retry, sequence = 0, lastState, receipt;
-  let queued = false;
+  let queued = null;
   const tag = document.createElement('div');
   tag.className = 'trbos-driver-id';
   tag.textContent = '#' + id.slice(0,4);
@@ -41,13 +41,15 @@
         referrerPolicy: 'no-referrer', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action:'presence', id, sequence:++sequence,
-          state:lastState, name:driverName(), canQueue:true, receipt })
+          state:lastState, name:driverName(), canQueue:true, engineBoost:true, receipt })
       });
       if (!response.ok) throw Error();
       const result = await response.json();
-      if (poll === controller && typeof result.boost === 'string' && result.boost !== receipt) {
+      if (poll === controller && typeof result.boost === 'string' && result.boost !== receipt &&
+          Number.isInteger(result.seconds) && result.seconds >= 1 && result.seconds <= 30 &&
+          Number.isFinite(result.power) && result.power >= 1.1 && result.power <= 3) {
         receipt = result.boost;
-        queued = true;
+        queued = { power:result.power, seconds:result.seconds };
         update();
       }
     } catch { delay = 5000; }
@@ -65,7 +67,7 @@
   }
   function update() {
     if (queued && driver && !driver.remaining && !document.hidden) {
-      driver.worker.postMessage({ messageType:'trbos:boost', carId:driver.carId });
+      driver.worker.postMessage({ messageType:'trbos:boost', carId:driver.carId, ...queued });
     }
     if (!queued && !driver?.remaining) {
       badge?.remove();
@@ -77,7 +79,8 @@
         badge.className = 'trbos-boost';
         document.body.append(badge);
       }
-      badge.textContent = queued ? 'BOOST READY' : 'BOOST 1.5×  ·  ' + Math.ceil(driver.remaining / 1000) + 's';
+      badge.textContent = queued ? 'BOOST READY' :
+        driver.power + '× ENGINE  ·  ' + Math.ceil(driver.remaining / 1000) + 's';
     }
     // Let a moving car confirm activation directly, without a second network round trip.
     if (queued && driver && !document.hidden) return;
@@ -87,8 +90,8 @@
     function onDriver({ data }) {
       if (data?.messageType !== 'trbos:driver') return;
       if (!data.active && (worker !== driver?.worker || data.carId !== driver.carId)) return;
-      if (data.active && data.remaining > 0) queued = false;
-      driver = data.active ? { worker, carId:data.carId, remaining:data.remaining } : null;
+      if (data.active && data.remaining > 0) queued = null;
+      driver = data.active ? { worker, carId:data.carId, remaining:data.remaining, power:data.power } : null;
       update();
     }
     worker.addEventListener('message', onDriver);

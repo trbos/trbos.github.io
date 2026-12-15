@@ -277,8 +277,8 @@
       } catch { window.polytrackCloudBackupInitialEntries = null; }
       await loadScript('./error_screen.bundle.js');
       await import('./other-track-ratings.js');
-      await loadScript('./speed-boost.js?v=2').catch(() => {});
-      await loadScript('./main.bundle.js?v=boost-1');
+      await loadScript('./speed-boost.js?v=engine-1').catch(() => {});
+      await loadScript('./main.bundle.js?v=engine-1');
       void import('./cloud-backup.js?v=github-port-1').catch(() => {});
       }
       }

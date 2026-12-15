@@ -545,11 +545,15 @@
     section.className = 'owner-boosts';
     section.hidden = true;
     section.innerHTML = '<div><h2>PolyTrack</h2><span class="online-count"></span><button type="button">Refresh</button></div>' +
-      '<p>Speed boost · 1.5× for 5 seconds</p><ul aria-label="Online players"></ul><p role="status"></p>';
+      '<p>Boosts apply in solo runs.</p><div class="owner-boost-settings">' +
+      '<label>Duration (seconds)<input type="number" name="boostSeconds" min="1" max="30" step="1" value="5" required></label>' +
+      '<label>Boost multiplier (×)<input type="number" name="boostPower" min="1.1" max="3" step="0.1" value="1.5" required></label>' +
+      '</div><ul aria-label="Online players"></ul><p role="status"></p>';
     fields.history.before(section);
     const refresh = section.querySelector('button'), list = section.querySelector('ul');
     const message = section.querySelector('[role=status]'), count = section.querySelector('.online-count');
-    const states = { online:'Online', racing:'Racing', boosted:'Boosted', queued:'Boost ready' };
+    const secondsInput = section.querySelector('[name=boostSeconds]'), powerInput = section.querySelector('[name=boostPower]');
+    const states = { online:'Online', racing:'Racing', boosted:'Boosted', queued:'Boost ready', update:'Reload game for boosts' };
     function showPlayers(drivers) {
       if (!Array.isArray(drivers)) throw new RequestError();
       const players = drivers.filter(d => /^[0-9a-f-]{36}$/.test(d?.id) &&
@@ -583,6 +587,7 @@
 
     async function run(driver) {
       if (section.hidden || sending || document.hidden) return;
+      if (driver && (!secondsInput.reportValidity() || !powerInput.reportValidity())) return;
       const version = epoch, current = ++ticket;
       clearTimeout(timer);
       refresh.disabled = true;
@@ -599,7 +604,7 @@
         // Only the authenticated site-control response can select the destination.
         const result = await request(session.boostOrigin + '/polytrack/boosts', {
           method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer ' + session.accessToken},
-          body:JSON.stringify(driver ? {action:'boost', id:driver.id} : {action:'list'})
+          body:JSON.stringify(driver ? {action:'boost', id:driver.id, seconds:secondsInput.valueAsNumber, power:powerInput.valueAsNumber} : {action:'list'})
         });
         if (current !== ticket) return;
         if (driver) {
@@ -614,7 +619,11 @@
         if ([401,403].includes(error.status)) { forget(); status(errorText(error)); return; }
         if (driver && error.status === 409) {
           const row = list.querySelector('[data-id="' + driver.id + '"]');
-          if (error.code === 'already_granted') {
+          if (error.code === 'client_update_required') {
+            row.querySelector('button')?.remove();
+            row.querySelector('small').textContent = states.update + ' · #' + driver.id.slice(0,4);
+            message.textContent = driver.name + ' needs to reload PolyTrack.';
+          } else if (error.code === 'already_granted') {
             row.querySelector('button')?.remove();
             message.textContent = driver.name + ' already has a boost.';
           } else {
