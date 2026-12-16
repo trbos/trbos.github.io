@@ -215,32 +215,25 @@
         transform-origin: top left;
       }
 
-      .trbos-driver-id {
+      .trbos-player-controls {
         position: fixed;
         z-index: 49;
         right: max(14px, env(safe-area-inset-right));
-        top: max(12px, env(safe-area-inset-top));
-        padding: 4px 7px;
-        border-radius: 4px;
-        font: 600 13px monospace;
+        bottom: calc(82px + env(safe-area-inset-bottom));
+        display: grid;
+        justify-items: end;
+        gap: 5px;
+      }
+      .trbos-player-control {
+        padding: 7px 9px;
+        border: 1px solid #c5d8fa80;
+        border-radius: 5px;
+        font: 600 13px sans-serif;
         color: #fff;
-        background: #091b448f;
-        pointer-events: none;
+        background: #091b44ee;
+        cursor: pointer;
       }
-      .trbos-boost {
-        position: fixed;
-        z-index: 50;
-        top: max(12px, env(safe-area-inset-top));
-        right: calc(max(14px, env(safe-area-inset-right)) + 66px);
-        transform: skewX(-10deg);
-        padding: 6px 16px;
-        border-left: 4px solid #8ffff3;
-        background: #091b44eb;
-        color: #8ffff3;
-        font: bold clamp(13px, 2vw, 22px) sans-serif;
-        white-space: nowrap;
-        pointer-events: none;
-      }
+      .trbos-player-control[aria-pressed="true"] { border-color: #8ffff3; }
     </style>
     <script>
       window.polytrackModConfiguration = { unblocked: false };
@@ -277,8 +270,8 @@
       } catch { window.polytrackCloudBackupInitialEntries = null; }
       await loadScript('./error_screen.bundle.js');
       await import('./other-track-ratings.js');
-      await loadScript('./speed-boost.js?v=engine-1').catch(() => {});
-      await loadScript('./main.bundle.js?v=lobby-1');
+      await loadScript('./speed-boost.js?v=controls-1').catch(() => {});
+      await loadScript('./main.bundle.js?v=controls-1');
       void import('./cloud-backup.js?v=github-port-1').catch(() => {});
       }
       }

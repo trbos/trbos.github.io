@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as folder:
     subprocess.run(["wasm2wat", source, "-o", wat], check=True)
     text = wat.read_text()
     update = re.search(r"(?ms)^  \(func \(;289;\).*?(?=^  \(func \(;290;\))", text)
-    # Function exported as "r" is updateCarModel. Apply the added acceleration
+    # Function exported as "r" is updateCarModel. Apply the speed effect
     # after handling controls and immediately before the stock 1 ms physics step.
     step = """      i32.store8 offset=184
       local.get 8
@@ -29,31 +29,76 @@ with tempfile.TemporaryDirectory() as folder:
       i32.load offset=4
       local.tee 7
       f32.const"""
+    # The dynamics world stores its Y gravity at offset 252. Add the
+    # difference to the car before integration, including in midair.
     injection = step.replace("      local.get 8", """      global.get 1
       f32.const 1
-      f32.gt
+      f32.ne
       if
         local.get 14
         local.get 8
         local.get 12
         call $trbosAccelerate
       end
+      global.get 2
+      f32.const 1
+      f32.ne
+      if
+        local.get 14
+        local.get 14
+        f32.load offset=316
+        local.get 8
+        i32.load offset=24
+        i32.load offset=4
+        f32.load offset=252
+        global.get 2
+        f32.const 1
+        f32.sub
+        f32.mul
+        f32.const 0.001
+        f32.mul
+        f32.add
+        f32.store offset=316
+      end
       local.get 8""", 1)
-    assert update and update[0].count(step) == 1
-    text = text[:update.start()] + update[0].replace(step, injection) + text[update.end():]
+    # Scale the stock drive force below 1×. Leave the brakes unchanged.
+    drive_force = "        f32.const 0x1.f4p+11 (;=4000;)\n"
+    scaled_force = drive_force + """        global.get 1
+        f32.const 1
+        f32.min
+        f32.mul
+"""
+    assert update and update[0].count(step) == 1 and update[0].count(drive_force) == 1
+    patched = update[0].replace(step, injection).replace(drive_force, scaled_force)
+    text = text[:update.start()] + patched + text[update.end():]
     helper = r"""
-  ;; Add horizontal acceleration to the physical chassis before its normal
-  ;; collision step. The wheels must be on the track and the car must be upright.
+  ;; Change horizontal chassis velocity before collision integration.
+  ;; Slowdowns scale the ground speed ceiling and leave falling speed alone.
   (func $trbosAccelerate (param $chassis i32) (param $car i32) (param $wheels i32)
     (local $x f32) (local $y f32) (local $z f32) (local $w f32)
     (local $forwardX f32) (local $forwardZ f32) (local $length f32)
     (local $velocityX f32) (local $velocityZ f32) (local $speed f32) (local $delta f32)
+    (local $limit f32) (local $scale f32)
     (if (i32.eq (i32.load offset=168 (local.get $car)) (i32.const -1))
       (then
         (if (i32.or
               (i32.or (i32.load8_u offset=84 (local.get $wheels)) (i32.load8_u offset=368 (local.get $wheels)))
               (i32.or (i32.load8_u offset=652 (local.get $wheels)) (i32.load8_u offset=936 (local.get $wheels))))
           (then
+            (local.set $velocityX (f32.load offset=312 (local.get $chassis)))
+            (local.set $velocityZ (f32.load offset=320 (local.get $chassis)))
+            (if (f32.lt (global.get 1) (f32.const 1))
+              (then
+                (local.set $speed (f32.sqrt (f32.add
+                  (f32.mul (local.get $velocityX) (local.get $velocityX))
+                  (f32.mul (local.get $velocityZ) (local.get $velocityZ)))))
+                (local.set $limit (f32.mul (f32.const 100) (global.get 1)))
+                (if (f32.gt (local.get $speed) (local.get $limit))
+                  (then
+                    (local.set $scale (f32.div (local.get $limit) (local.get $speed)))
+                    (f32.store offset=312 (local.get $chassis) (f32.mul (local.get $velocityX) (local.get $scale)))
+                    (f32.store offset=320 (local.get $chassis) (f32.mul (local.get $velocityZ) (local.get $scale)))))
+                (return)))
             (local.set $x (f32.load offset=140 (local.get $car)))
             (local.set $y (f32.load offset=144 (local.get $car)))
             (local.set $z (f32.load offset=148 (local.get $car)))
@@ -73,8 +118,6 @@ with tempfile.TemporaryDirectory() as folder:
             (if (f32.lt (local.get $length) (f32.const 0.5)) (then (return)))
             (local.set $forwardX (f32.div (local.get $forwardX) (local.get $length)))
             (local.set $forwardZ (f32.div (local.get $forwardZ) (local.get $length)))
-            (local.set $velocityX (f32.load offset=312 (local.get $chassis)))
-            (local.set $velocityZ (f32.load offset=320 (local.get $chassis)))
             (local.set $speed (f32.add
               (f32.mul (local.get $velocityX) (local.get $forwardX))
               (f32.mul (local.get $velocityZ) (local.get $forwardZ))))
@@ -90,6 +133,10 @@ with tempfile.TemporaryDirectory() as folder:
     table = text.index("  (table (;0;)")
     text = text[:table] + helper + text[table:]
     first_export = text.index('  (export "j"')
-    text = text[:first_export] + '  (global (;1;) (mut f32) (f32.const 1))\n  (export "trbosEnginePower" (global 1))\n' + text[first_export:]
+    text = text[:first_export] + '''  (global (;1;) (mut f32) (f32.const 1))
+  (global (;2;) (mut f32) (f32.const 1))
+  (export "trbosEnginePower" (global 1))
+  (export "trbosGravity" (global 2))
+''' + text[first_export:]
     wat.write_text(text)
     subprocess.run(["wat2wasm", wat, "-o", output], check=True)

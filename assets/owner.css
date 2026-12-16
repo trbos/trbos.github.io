@@ -36,3 +36,15 @@
 
 .owner-boosts .owner-boost-settings{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
 .owner-boost-settings label{font-size:13px}
+
+.site-owner .owner-boost-unlimited{display:flex;align-items:center;gap:8px}
+.owner-boosts .owner-player-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px}
+.owner-boosts .owner-player-actions button{min-width:0}
+.owner-boosts .owner-player-preview{display:grid;gap:8px;margin-top:14px}
+.owner-player-preview h3{min-width:0;overflow-wrap:anywhere;font-size:14px;margin:0}
+.owner-player-preview img{display:block;width:min(100%,320px);height:auto;background:#141c28;border-radius:5px}
+
+.owner-boosts .owner-drive{display:grid;gap:8px;margin-top:14px}
+.owner-drive h3{min-width:0;overflow-wrap:anywhere;font-size:14px;margin:0}
+.owner-boosts .owner-drive-keys{display:block;padding:12px;border:1px solid var(--line);border-radius:8px}
+.owner-drive-keys:focus{outline:2px solid var(--accent);outline-offset:2px}

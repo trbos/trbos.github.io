@@ -546,14 +546,139 @@
     section.hidden = true;
     section.innerHTML = '<div><h2>PolyTrack</h2><span class="online-count"></span><button type="button">Refresh</button></div>' +
       '<p>Boosted runs count on the multiplayer leaderboard.</p><div class="owner-boost-settings">' +
-      '<label>Duration (seconds)<input type="number" name="boostSeconds" min="1" max="30" step="1" value="5" required></label>' +
-      '<label>Boost multiplier (×)<input type="number" name="boostPower" min="1.1" max="3" step="0.1" value="1.5" required></label>' +
-      '</div><ul aria-label="Online players"></ul><p role="status"></p>';
+      '<label>Duration (seconds)<input type="number" name="boostSeconds" min="0" step="any" value="5" required></label>' +
+      '<label>Boost multiplier (×)<input type="number" name="boostPower" min="0" step="any" value="1.5" required></label>' +
+      '<label>Gravity (×)<input type="number" name="boostGravity" min="0" max="10" step="any" value="1" required></label>' +
+      '<label class="owner-boost-unlimited"><input name="boostUnlimited" type="checkbox">No time limit</label>' +
+      '</div><ul aria-label="Online players"></ul><p role="status"></p>' +
+      '<div class="owner-player-preview" hidden><div><h3></h3><button type="button">Close preview</button></div>' +
+      '<img alt="Shared PolyTrack game preview" hidden><p>Waiting for a shared preview…</p></div>' +
+      '<div class="owner-drive" hidden><div><h3></h3><button type="button">Disconnect</button></div>' +
+      '<div class="owner-drive-keys" tabindex="0" aria-label="Shared driving keyboard controls">Use the arrow keys here to drive together.</div></div>';
     fields.history.before(section);
     const refresh = section.querySelector('button'), list = section.querySelector('ul');
     const message = section.querySelector('[role=status]'), count = section.querySelector('.online-count');
     const secondsInput = section.querySelector('[name=boostSeconds]'), powerInput = section.querySelector('[name=boostPower]');
-    const states = { online:'Online', racing:'Racing', boosted:'Boosted', queued:'Boost ready', update:'Reload game for boosts' };
+    const gravityInput = section.querySelector('[name=boostGravity]'), unlimitedInput = section.querySelector('[name=boostUnlimited]');
+    unlimitedInput.addEventListener('change', () => { secondsInput.disabled = unlimitedInput.checked; });
+    const states = { online:'Online', racing:'Racing', boosted:'Boosted', queued:'Boost ready',
+      clearing:'Clearing…', update:'Reload game for boosts' };
+    const preview = section.querySelector('.owner-player-preview'), previewImage = preview.querySelector('img');
+    const previewMessage = preview.querySelector('p');
+    let previewTicket = 0, previewTimer;
+
+    function closePreview() {
+      previewTicket++;
+      clearTimeout(previewTimer);
+      preview.hidden = true;
+      previewImage.hidden = true;
+      previewImage.removeAttribute('src');
+    }
+    function openPreview(entry) {
+      closePreview();
+      const current = previewTicket;
+      preview.hidden = false;
+      preview.querySelector('h3').textContent = entry.name + ' · #' + entry.id.slice(0,4);
+      previewMessage.hidden = false;
+      preview.scrollIntoView({block:'nearest'});
+      async function frame() {
+        if (current !== previewTicket || section.hidden || document.hidden) return;
+        try {
+          const result = await boostRequest({action:'preview-view', id:entry.id});
+          if (current !== previewTicket) return;
+          const image = typeof result.image === 'string' && result.image.startsWith('data:image/jpeg;base64,') ? result.image : null;
+          if (image) previewImage.src = image;
+          else previewImage.removeAttribute('src');
+          previewImage.hidden = !image;
+          previewMessage.hidden = !!image;
+        } catch {
+          if (current !== previewTicket) return;
+          previewImage.hidden = true;
+          previewImage.removeAttribute('src');
+          previewMessage.hidden = false;
+        }
+        if (current === previewTicket) previewTimer = setTimeout(() => void frame(), 2000);
+      }
+      void frame();
+    }
+    preview.querySelector('button').addEventListener('click', closePreview);
+
+    const drive = section.querySelector('.owner-drive'), driveKeys = drive.querySelector('.owner-drive-keys');
+    const arrows = new Map([['ArrowUp',1],['ArrowRight',2],['ArrowDown',4],['ArrowLeft',8]]);
+    let controller, driveTicket = 0, driveTimer, mask = 0;
+
+    function sendInput(lease, action, keys) {
+      const sequence = ++lease.sequence;
+      return request(lease.origin + '/polytrack/boosts', {
+        method:'POST', headers:{'Content-Type':'application/json'}, keepalive:action === 'control-end',
+        body:JSON.stringify({action,id:lease.id,key:lease.key,sequence,mask:keys})
+      }, 3000);
+    }
+    function stopDriving() {
+      driveTicket++;
+      clearInterval(driveTimer);
+      const lease = controller;
+      controller = null;
+      mask = 0;
+      drive.hidden = true;
+      if (lease) void sendInput(lease,'control-end',0).catch(() => {});
+    }
+    function sendKeys() {
+      const lease = controller;
+      if (!lease) return;
+      void sendInput(lease,'control-input',mask).catch(error => {
+        if (controller === lease && error.status === 403) {
+          stopDriving();
+          message.textContent = 'Shared controls disconnected.';
+        }
+      });
+    }
+    async function driveWith(entry) {
+      stopDriving();
+      const current = driveTicket;
+      try {
+        const result = await boostRequest({action:'control-start',id:entry.id});
+        if (current !== driveTicket || section.hidden || document.hidden) return;
+        if (typeof result.key !== 'string' || !/^[a-f0-9-]{36}$/.test(result.key)) throw new RequestError();
+        controller = {id:entry.id,key:result.key,origin:session.boostOrigin,sequence:0};
+        drive.querySelector('h3').textContent = 'Driving with ' + entry.name;
+        drive.hidden = false;
+        if (entry.preview === true) openPreview(entry);
+        driveKeys.focus();
+        driveTimer = setInterval(sendKeys,350);
+      } catch {
+        if (current === driveTicket) message.textContent = 'Shared controls unavailable.';
+      }
+    }
+    function arrow(event, down) {
+      const bit = arrows.get(event.key);
+      if (!controller || !bit) return;
+      event.preventDefault();
+      const next = down ? mask | bit : mask & ~bit;
+      if (next !== mask) { mask = next; sendKeys(); }
+    }
+    function releaseKeys() {
+      if (mask) { mask = 0; sendKeys(); }
+    }
+    driveKeys.addEventListener('keydown', event => arrow(event,true));
+    driveKeys.addEventListener('keyup', event => arrow(event,false));
+    driveKeys.addEventListener('blur', releaseKeys);
+    window.addEventListener('blur', releaseKeys);
+    window.addEventListener('pagehide', stopDriving);
+    drive.querySelector('button').addEventListener('click', stopDriving);
+
+    async function boostRequest(body) {
+      if (!session || !verified) throw new RequestError(401);
+      if (session.expiresAt <= Date.now()/1000 + 60 || session.boostOrigin !== origins.polytrack) {
+        if (!await checkOwner(session,epoch) || !verified) throw new RequestError(401);
+      }
+      // Only the authenticated site-control response can select the destination.
+      return request(session.boostOrigin + '/polytrack/boosts', {
+        method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer ' + session.accessToken},
+        body:JSON.stringify(body)
+      });
+    }
+
     function showPlayers(drivers) {
       if (!Array.isArray(drivers)) throw new RequestError();
       const players = drivers.filter(d => /^[0-9a-f-]{36}$/.test(d?.id) &&
@@ -567,28 +692,42 @@
         info.append(name,detail);
         row.dataset.id = entry.id;
         row.append(info);
-        if (entry.state === 'online' || entry.state === 'racing') {
+        const actions = document.createElement('div');
+        actions.className = 'owner-player-actions';
+        function action(text, handle) {
           const button = document.createElement('button');
-          button.type = 'button'; button.textContent = 'Boost';
-          button.setAttribute('aria-label', 'Boost ' + entry.name + ' #' + entry.id.slice(0,4));
-          button.addEventListener('click', () => void run(entry));
-          row.append(button);
+          button.type = 'button';
+          button.textContent = text;
+          button.setAttribute('aria-label', text + ' ' + entry.name + ' #' + entry.id.slice(0,4));
+          button.addEventListener('click', handle);
+          actions.append(button);
         }
+        if (entry.preview === true) action('Preview', () => openPreview(entry));
+        if (entry.allowControl === true) action('Drive', () => void driveWith(entry));
+        if (entry.state === 'online' || entry.state === 'racing') action('Boost', () => void run(entry, 'boost'));
+        if (entry.state === 'boosted' || entry.state === 'queued') action('Clear', () => void run(entry, 'clear'));
+        row.append(actions);
         return row;
       });
       count.textContent = rows.length + ' online';
       // Keep keyboard focus and scroll position on unchanged automatic refreshes.
-      const focused = list.contains(document.activeElement) ? document.activeElement.closest('li').dataset.id : null;
+      const focused = list.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
       list.replaceChildren(...rows);
-      if (focused) list.querySelector('[data-id="' + focused + '"] button')?.focus({preventScroll:true});
+      if (focused) [...list.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === focused)?.focus({preventScroll:true});
       message.textContent = rows.length ? '' : 'No players online.';
     }
     let timer, ticket = 0, sending = false;
 
-    async function run(driver) {
+    async function run(driver, action) {
       if (section.hidden || sending || document.hidden) return;
-      if (driver && (!secondsInput.reportValidity() || !powerInput.reportValidity())) return;
-      const version = epoch, current = ++ticket;
+      const seconds = unlimitedInput.checked ? null : secondsInput.valueAsNumber;
+      const power = powerInput.valueAsNumber, gravity = gravityInput.valueAsNumber;
+      if (action === 'boost') {
+        secondsInput.setCustomValidity(seconds === 0 ? 'Enter a duration above zero.' : '');
+        powerInput.setCustomValidity(power === 0 ? 'Enter a multiplier above zero.' : '');
+        if (!secondsInput.reportValidity() || !powerInput.reportValidity() || !gravityInput.reportValidity()) return;
+      }
+      const current = ++ticket;
       clearTimeout(timer);
       refresh.disabled = true;
       if (driver) {
@@ -597,22 +736,17 @@
         message.textContent = 'Sending…';
       }
       try {
-        if (!session || !verified) throw new RequestError(401);
-        if (session.expiresAt <= Date.now()/1000 + 60 || session.boostOrigin !== origins.polytrack) {
-          if (!await checkOwner(session,version) || current !== ticket) return;
-        }
-        // Only the authenticated site-control response can select the destination.
-        const result = await request(session.boostOrigin + '/polytrack/boosts', {
-          method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer ' + session.accessToken},
-          body:JSON.stringify(driver ? {action:'boost', id:driver.id, seconds:secondsInput.valueAsNumber, power:powerInput.valueAsNumber} : {action:'list'})
-        });
+        const body = driver ? {action, id:driver.id, ...(action === 'boost' ? {seconds,power,gravity} : {})} : {action:'list'};
+        const result = await boostRequest(body);
         if (current !== ticket) return;
         if (driver) {
           if (result?.sent !== true) throw new RequestError();
-          message.textContent = result.queued ? 'Boost ready for ' + driver.name + '.' : 'Boosted ' + driver.name + '.';
-          const row = list.querySelector('[data-id="' + driver.id + '"]');
-          row.querySelector('button').remove();
-          row.querySelector('small').textContent = (result.queued ? states.queued : states.boosted) + ' · #' + driver.id.slice(0,4);
+          const updated = await boostRequest({action:'list'});
+          if (current !== ticket) return;
+          showPlayers(updated?.drivers);
+          message.textContent = action === 'clear' ?
+            (result.cleared ? 'Cleared ' + driver.name + '.' : 'Clear requested for ' + driver.name + '.') :
+            (result.queued ? 'Boost ready for ' + driver.name + '.' : 'Boosted ' + driver.name + '.');
         } else showPlayers(result?.drivers);
       } catch (error) {
         if (current !== ticket) return;
@@ -620,12 +754,14 @@
         if (driver && error.status === 409) {
           const row = list.querySelector('[data-id="' + driver.id + '"]');
           if (error.code === 'client_update_required') {
-            row.querySelector('button')?.remove();
+            [...row.querySelectorAll('button')].find(button => button.textContent === 'Boost' || button.textContent === 'Clear')?.remove();
             row.querySelector('small').textContent = states.update + ' · #' + driver.id.slice(0,4);
             message.textContent = driver.name + ' needs to reload PolyTrack.';
           } else if (error.code === 'already_granted') {
-            row.querySelector('button')?.remove();
+            [...row.querySelectorAll('button')].find(button => button.textContent === 'Boost' || button.textContent === 'Clear')?.remove();
             message.textContent = driver.name + ' already has a boost.';
+          } else if (error.code === 'superseded') {
+            message.textContent = 'A newer request replaced this one.';
           } else {
             row.remove();
             count.textContent = list.children.length + ' online';
@@ -643,10 +779,14 @@
       }
     }
     refresh.addEventListener('click', () => void run());
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) void run(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { closePreview(); stopDriving(); } else void run();
+    });
     return enabled => {
       if (enabled === !section.hidden) return;
       section.hidden = !enabled;
+      closePreview();
+      stopDriving();
       ++ticket; clearTimeout(timer); sending = false; refresh.disabled = false;
       list.replaceChildren(); message.textContent = ''; count.textContent = '';
       if (enabled) void run();
