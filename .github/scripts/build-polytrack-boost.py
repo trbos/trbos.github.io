@@ -82,8 +82,8 @@ with tempfile.TemporaryDirectory() as folder:
         f32.mul
 """
     assert update and update[0].count(step) == 1 and update[0].count(drive_force) == 1
-    # Scale the front-wheel steering curve in f64 so large multipliers
-    # remain finite. Bound only the resulting wheel angle.
+    # Below 1×, scale steering lock directly. Above 1×, prioritize faster
+    # steering and countersteering with only a modest increase in wheel angle.
     steering_curve = """      f32.const 0x1.8cccccp+0 (;=1.55;)
       call 93
       f32.div
@@ -91,14 +91,35 @@ with tempfile.TemporaryDirectory() as folder:
     assert update[0].count(steering_curve) == 1
     steering = steering_curve + """      f64.promote_f32
       global.get 3
-      f64.mul
-      f64.const 0.69
+      f64.const 1
       f64.min
+      call $trbosHandlingAssistance
+      f64.const 0.25
+      f64.mul
+      f64.add
+      f64.mul
       f32.demote_f64
 """
     patched = update[0].replace(step, injection).replace(drive_force, scaled_force).replace(steering_curve, steering)
+    ramp_start = patched.index(steering)
+    ramp_end = patched.index("        f32.store offset=156", ramp_start)
+    ramp, count = re.subn(
+        r"(?m)^( +)(f32\.const -?0x1\.47ae16p-7 [^\n]+)$",
+        r"\1\2\n\1call $trbosSteeringRate\n\1f32.mul",
+        patched[ramp_start:ramp_end],
+    )
+    assert count == 4
+    patched = patched[:ramp_start] + ramp + patched[ramp_end:]
     text = text[:update.start()] + patched + text[update.end():]
     helper = r"""
+  ;; Smoothly approach full assistance as the chosen multiplier grows.
+  (func $trbosHandlingAssistance (result f64)
+    (f64.sub (f64.const 1) (f64.div (f64.const 1) (f64.max (f64.const 1) (global.get 3)))))
+
+  ;; Quicken both steering directions and the return to center.
+  (func $trbosSteeringRate (result f32)
+    (f32.demote_f64 (f64.add (f64.const 1) (f64.mul (f64.const 3.5) (call $trbosHandlingAssistance)))))
+
   ;; Change horizontal chassis velocity before collision integration.
   ;; Slowdowns scale the ground speed ceiling and leave falling speed alone.
   (func $trbosAccelerate (param $chassis i32) (param $car i32) (param $wheels i32)
@@ -106,6 +127,7 @@ with tempfile.TemporaryDirectory() as folder:
     (local $forwardX f32) (local $forwardZ f32) (local $length f32)
     (local $velocityX f32) (local $velocityZ f32) (local $speed f32) (local $delta f32)
     (local $limit f32) (local $scale f32) (local $grip f32) (local $direction f32)
+    (local $steer f32) (local $yaw f32) (local $targetYaw f32)
     (if (i32.eq (i32.load offset=168 (local.get $car)) (i32.const -1))
       (then
         (if (i32.or
@@ -152,10 +174,26 @@ with tempfile.TemporaryDirectory() as folder:
               (f32.mul (local.get $velocityZ) (local.get $forwardZ))))
             ;; Reduce the component perpendicular to the car when grounded.
             ;; Keep existing forward momentum and vertical velocity.
-            ;; A fraction above 1 would reverse sideways motion instead of damping it.
-            (local.set $grip (f32.demote_f64 (f64.min (f64.const 1)
-              (f64.mul (f64.max (f64.const 0)
-                (f64.sub (global.get 3) (f64.const 1))) (f64.const 0.003)))))
+            ;; Help the car rotate into steering input while both axles are
+            ;; grounded. Leave existing rotation alone when the wheel is centered.
+            (if (i32.and (f64.gt (global.get 3) (f64.const 1))
+                  (i32.and
+                    (i32.or (i32.load8_u offset=84 (local.get $wheels)) (i32.load8_u offset=368 (local.get $wheels)))
+                    (i32.or (i32.load8_u offset=652 (local.get $wheels)) (i32.load8_u offset=936 (local.get $wheels)))))
+              (then
+                (local.set $steer (f32.load offset=232 (local.get $wheels)))
+                (if (i32.and (f32.gt (f32.abs (local.get $steer)) (f32.const 0.01))
+                      (f32.gt (f32.abs (local.get $speed)) (f32.const 2)))
+                  (then
+                    (local.set $yaw (f32.load offset=332 (local.get $chassis)))
+                    (local.set $targetYaw (f32.min (f32.const 2.1) (f32.max (f32.const -2.1)
+                      (f32.mul (f32.mul (local.get $speed) (local.get $steer)) (f32.const 0.47)))))
+                    (f32.store offset=332 (local.get $chassis)
+                      (f32.add (local.get $yaw) (f32.mul (f32.sub (local.get $targetYaw) (local.get $yaw))
+                        (f32.demote_f64 (f64.mul (call $trbosHandlingAssistance) (f64.const 0.009))))))))))
+            ;; Keep the slide through a turn and gradually damp sideways motion.
+            (local.set $grip (f32.demote_f64 (f64.mul
+              (call $trbosHandlingAssistance) (f64.const 0.0014))))
             (local.set $velocityX (f32.sub (local.get $velocityX)
               (f32.mul (local.get $grip) (f32.sub (local.get $velocityX) (f32.mul (local.get $forwardX) (local.get $speed))))))
             (local.set $velocityZ (f32.sub (local.get $velocityZ)
