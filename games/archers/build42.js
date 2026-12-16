@@ -45,11 +45,10 @@
     // ClickInput.Update and ClickBurstInput.Update
     listen(17259424,370,5,2);
     listen(17260121,371,7,2);
-    // Bow.SetArrow, Stickman.Fire, Stickman.Damage(bodyPart, arrow),
+    // Bow.SetArrow, Stickman.Fire,
     // Arrow.OnDestroy, ArrowPick.Init, ArrowPickPvE.Init and ArrowPickPvP.Init.
     listen(10768932,294,3,3,1);
     listen(943347,65,1,4);
-    listen(10813200,170,1,5,2);
     listen(17254731,173,1,6);
     listen(10782876,829,3,7,1);
     listen(17273945,1817,3,8,1);
@@ -67,8 +66,11 @@
     const methods = {
       transform:522, gameObject:566, position:631, camera:12369, project:6324,
       typeOf:10850, components:2774, rendererEnabled:2446, initButton:21216,
+      activeSelf:7835, setActive:837,
       refill:21144, localPosition:1217, setLocalPosition:1867, changeStamina:49341,
-      setPosition:1680, delta:1350, damage:21330, removeArrow:8617, simulate:2325,
+      setPosition:1680, delta:1350, defeat:8658, removeArrow:8617, simulate:2325,
+      initBow:21154, getColor:3685, setColor:3286, getScale:1349, setScale:1378,
+      getAngles:3688, setAngles:3687, getParent:880, velocity:996,
       soloPick:48846, coopPick:48830, pvpPick:48824
     };
     const exports = [];

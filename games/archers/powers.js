@@ -2,8 +2,14 @@
   'use strict';
   const {on} = ArchersBridge;
   const port = new MessageChannel();
-  const players = new Map(), bows = new Map(), shots = new Set(), pickers = new Map();
+  const players = new Map(), bows = new Map(), pickers = new Map();
+  const regularArrows = new Map(), styles = new Map();
+  const selected = [false, false];
   const enemies = new Set(), flying = new Map();
+  const arrowScale=.72;
+  const gravity=5;
+  const flightLimit=2.75;
+  const radiansToDegrees=180/Math.PI;
   let options = [], mode = '', engine, staminaActor;
   const word = (p, offset) => engine.HEAPU32[(p+offset) >>> 2];
   const byte = (p, offset) => engine.HEAPU8[p+offset];
@@ -15,12 +21,30 @@
   const active = (seat, option) => options[seat]?.[option] === true;
   const parentOrigin = new URL(document.baseURI).origin;
   parent.postMessage({type:'archers:connect',id:'archers'},parentOrigin,[port.port2]);
-  port.port1.onmessage = ({data}) => { options = Array.isArray(data) ? data.slice(0,2) : []; };
+  port.port1.onmessage = ({data}) => {
+    options = Array.isArray(data) ? data.slice(0,2) : [];
+    for (const seat of [0,1]) if (!active(seat,'god')) selected[seat] = false;
+    renderPicker();
+  };
+
+  function renderPicker() {
+    window.renderGodArrowPicker(mode, [0,1].map(seat=>active(seat,'god')), selected);
+  }
+  window.toggleGodArrow = seat => {
+    if (!active(seat,'god')) return;
+    selected[seat] = !selected[seat];
+    renderPicker();
+  };
 
   function setMode(next) {
     if (mode === next) return;
-    players.clear(); bows.clear(); shots.clear(); enemies.clear(); flying.clear();
+    for (const arrow of flying.keys()) remove(arrow);
+    for (const arrow of styles.keys()) restoreStyle(arrow);
+    players.clear(); bows.clear(); regularArrows.clear(); enemies.clear();
+    selected.fill(false);
     mode = next;
+    window.clearGoldMelts();
+    renderPicker();
     port.port1.postMessage(mode);
   }
 
@@ -36,7 +60,7 @@
     if (mode !== next) pickers.clear();
     setMode(next);
     const seat = pvp && !byte(listView,24) ? 1 : 0;
-    pickers.set(seat,{picker,score,listView,enabled:false});
+    pickers.set(seat,{picker,score,listView,enabled:false,availableAds:new Set()});
   }
   on(7, (m,p,s) => register(m,p,s,false));
   on(8, (m,p,s) => register(m,p,s,true));
@@ -52,7 +76,23 @@
       if (!button || !word(button,8)) continue;
       const prefab = word(button,20);
       if (!prefab || word(prefab,20) <= menu.score) continue;
-      engine.asm.initButton(button, enabled ? 2147483647 : menu.score, 0);
+      const {asm,HEAPU8}=engine;
+      const ad=word(button,40);
+      const gameObject=ad && asm.gameObject(ad,0);
+      const isAd=byte(button,140);
+      if (isAd && gameObject) {
+        if (enabled) {
+          if (asm.activeSelf(gameObject,0)) menu.availableAds.add(button);
+          asm.setActive(gameObject,0,0);
+        } else if (menu.availableAds.delete(button)) {
+          asm.setActive(gameObject,1,0);
+        }
+      }
+      // Keep existing ad-button listeners intact. Hiding their badge makes the
+      // native listener choose the arrow immediately during an owner grant.
+      if (enabled && isAd) HEAPU8[button+140]=0;
+      try { asm.initButton(button,enabled ? 2147483647 : menu.score,0); }
+      finally { HEAPU8[button+140]=isAd; }
     }
   }
 
@@ -60,11 +100,19 @@
   // Send clicks on the additional, temporarily available buttons to the same
   // picker. Keep its real score so borrowed selections are not saved.
   function pick(m,control) {
-    for (const menu of pickers.values()) {
-      if (!menu.enabled) continue;
-      const button = list(word(menu.listView,16)).find(b=>b && word(b,16)===control);
-      if (!button || word(word(button,20),20)<=menu.score || byte(button,140)) continue;
-      const choose = mode==='coop' ? m.asm.coopPick : mode==='pvp' ? m.asm.pvpPick : m.asm.soloPick;
+    for (const [seat,menu] of pickers) {
+      const button=list(word(menu.listView,16)).find(b=>b && word(b,16)===control);
+      if (!button || !byte(button,152)) continue;
+      const target=mode==='coop' && !byte(word(menu.picker,36),60) ? 1 : seat;
+      if (selected[target]) {
+        selected[target]=false;
+        for (const [actor,player] of players) {
+          if (player===target) regularArrows.delete(actor);
+        }
+        renderPicker();
+      }
+      if (!menu.enabled || word(word(button,20),20)<=menu.score || byte(button,140)) return;
+      const choose=mode==='coop' ? m.asm.coopPick : mode==='pvp' ? m.asm.pvpPick : m.asm.soloPick;
       choose(menu.picker,button,0);
       return;
     }
@@ -77,15 +125,21 @@
     const seat = word(input,32) === 273 ? 1 : 0;
     const actor = word(input,24);
     staminaActor = actor && active(seat,'stamina') ? actor : 0;
+    refillStamina(staminaActor);
     if (!actor) return;
     const bow = word(actor,28);
     players.set(actor,seat);
     if (bow) bows.set(bow,actor);
     updatePicker(seat);
+    updateAmmo(actor,bow,seat);
     if (!options[seat] || byte(actor,92)) return;
     if (!bow || !active(seat,'reload')) return;
     const magazine = word(bow,28);
-    if (byte(bow,36) && magazine && m.HEAP32[(magazine+24)/4] <= 0) m.asm.refill(magazine,0);
+    if (byte(bow,36) && magazine && m.HEAP32[(magazine+24)/4]<=0) {
+      // Refill before the native shop consumes its last slot and starts a timer.
+      const slots=word(magazine,20);
+      if (slots && word(slots,12)>0) m.asm.refill(magazine,0);
+    }
     if (byte(actor,93)) {
       const string = word(bow,16), middle = word(string,24);
       if (!middle) return;
@@ -98,13 +152,17 @@
   }
   on(1,update);
   on(2,update);
-  on(14,m=>{
-    const actor = staminaActor;
-    staminaActor = 0;
-    if (!actor || !alive(actor)) return;
-    const missing = m.HEAPF32[(actor+136)/4] - m.HEAPF32[(actor+140)/4];
-    if (missing>0) m.asm.changeStamina(actor,missing,0,0);
+  on(14,()=>{
+    refillStamina(staminaActor);
+    staminaActor=0;
   });
+  function refillStamina(actor) {
+    if (!alive(actor)) return;
+    const {asm,HEAPF32:f}=engine;
+    const missing=f[(actor+136)/4]-f[(actor+140)/4];
+    if (missing>0) asm.changeStamina(actor,missing,0,0);
+  }
+
 
   function withVector(fn) {
     const stack = engine.stackSave();
@@ -112,8 +170,34 @@
     finally {engine.stackRestore(stack);}
   }
 
-  // Use the actual sprite type from the archer. Disabling its renderers
-  // leaves the engine in charge of movement, collisions and round scoring.
+  function updateAmmo(actor,bow,seat) {
+    if (!bow || byte(actor,92) || byte(actor,93)) return;
+    const loaded=word(actor,32);
+    const override=regularArrows.get(actor);
+    if (!selected[seat]) {
+      if (override && loaded===override.standard) setAmmo(actor,bow,override.original);
+      regularArrows.delete(actor);
+      return;
+    }
+    if (!loaded || loaded===override?.standard) return;
+    const menu=pickers.get(seat) || pickers.get(0);
+    if (!menu) return;
+    const button=word(word(menu.listView,16),16);
+    const standard=word(button,20);
+    if (!standard) return;
+    regularArrows.set(actor,{original:loaded,standard});
+    if (loaded!==standard) setAmmo(actor,bow,standard);
+  }
+  function setAmmo(actor,bow,prefab) {
+    engine.HEAPU32[(actor+32)/4]=prefab;
+    engine.asm.initBow(bow,prefab,0);
+  }
+  function isGodArrow(actor,arrow) {
+    const override=regularArrows.get(actor);
+    return override && selected[players.get(actor)] && word(arrow,16)===word(override.standard,16);
+  }
+
+  // Use the renderer type already loaded by the native game.
   function sprites(actor,component) {
     const {asm} = engine;
     const head = word(word(actor,16),16);
@@ -121,48 +205,78 @@
     if (!first) return [];
     return list(asm.components(asm.gameObject(component,0),asm.typeOf(first,0),1,1,1,0,0,0));
   }
-  function visible(actor, component, enabled) {
-    for (const sprite of sprites(actor,component)) {
-      if (sprite && word(sprite,8)) engine.asm.rendererEnabled(sprite,Number(enabled),0);
-    }
+  function tintArrow(actor,arrow) {
+    if (styles.has(arrow)) return;
+    const {asm,HEAPF32:f} = engine;
+    const colors = withVector(out => sprites(actor,arrow).filter(sprite=>sprite && word(sprite,8))
+      .map(sprite => {
+        asm.getColor(out,sprite,0);
+        const original=f.slice(out/4,out/4+4);
+        f.set([original[0],original[1]*.75,original[2]*.25,original[3]],out/4);
+        asm.setColor(sprite,out,0);
+        return [sprite,original];
+      }));
+    styles.set(arrow,{colors});
   }
+  function restoreStyle(arrow) {
+    const style=styles.get(arrow);
+    if (!style) return;
+    styles.delete(arrow);
+    const {asm,HEAPF32:f} = engine;
+    withVector(out => {
+      for (const [sprite,color] of style.colors) {
+        if (!word(sprite,8)) continue;
+        f.set(color,out/4);
+        asm.setColor(sprite,out,0);
+      }
+      for (const [component,scale] of style.scales || []) {
+        if (!word(component,8)) continue;
+        f.set(scale,out/4);
+        asm.setScale(asm.transform(component,0),out,0);
+      }
+    });
+  }
+
   on(3, (m,bow,arrow) => {
     const actor = bows.get(bow);
-    if (actor && active(players.get(actor),'god')) {
-      visible(actor,arrow,false);
-      shots.add(arrow);
-    }
+    if (actor && isGodArrow(actor,arrow)) tintArrow(actor,arrow);
+    else restoreStyle(arrow);
   });
   on(4, (m,actor) => {
     if (!players.has(actor) || !byte(actor,93)) return;
     const arrow = word(word(actor,28),40);
     if (!arrow) return;
-    const god = active(players.get(actor),'god');
-    if (god !== shots.has(arrow)) visible(actor,arrow,!god);
-    if (god) {
-      shots.add(arrow);
+    if (isGodArrow(actor,arrow)) {
+      tintArrow(actor,arrow);
       flying.set(arrow,{actor,elapsed:0});
+    } else {
+      restoreStyle(arrow);
     }
-    else shots.delete(arrow);
   });
-  on(6, (m,arrow) => {shots.delete(arrow); flying.delete(arrow);});
+  on(6, (m,arrow) => {styles.delete(arrow); flying.delete(arrow);});
   on(10, (m,actor) => enemies.add(actor));
   on(11, (m,actor) => {
     if (players.has(actor)) bows.delete(word(actor,28));
     enemies.delete(actor);
     players.delete(actor);
+    regularArrows.delete(actor);
   });
-  on(5, (m,victim,arrow) => {
-    if (!shots.has(arrow) || byte(victim,92)) return;
-    flying.delete(arrow);
-    m.HEAP32[(arrow+92)/4] = 1000000;
-    const camera = m.asm.camera(0);
-    if (!camera) return;
-    const points = withVector(out => list(word(victim,16)).map(part => project(part,camera,out)));
-    if (!points[0] || !points[4]) return;
-    visible(victim,victim,false);
-    window.meltArcher(points);
-  });
+  function melt(victim,out) {
+    const {asm}=engine;
+    const camera=asm.camera(0);
+    if (camera) {
+      const points=list(word(victim,16)).map(part=>project(part,camera,out));
+      if (points[0] && points[4]) {
+        for (const sprite of sprites(victim,victim)) {
+          if (sprite && word(sprite,8)) asm.rendererEnabled(sprite,0,0);
+        }
+        const string=word(word(word(victim,28),16),16);
+        if (string && word(string,8)) asm.rendererEnabled(string,0,0);
+        window.meltArcher(points);
+      }
+    }
+    asm.defeat(victim,0,0);
+  }
   function project(component,camera,out) {
     if (!component || !word(component,8)) return null;
     const {asm,HEAPF32:f} = engine;
@@ -173,74 +287,137 @@
   function alive(actor) {
     return actor && word(actor,8) && !byte(actor,92);
   }
-  function follow(arrow, flight, camera, out, dt) {
-    const {asm,HEAPF32:f} = engine;
-    const targets = mode === 'pvp' ? players : enemies;
+  function follow(arrow, flight, out, dt) {
+    const {asm,HEAPF32:f}=engine;
+    const targets=mode==='pvp' ? players : enemies;
     if (!targets.has(flight.target) || !alive(flight.target)) {
-      flight.target = Array.from(targets.keys()).find(p=>p!==flight.actor && alive(p));
+      flight.target=Array.from(targets.keys()).find(p=>p!==flight.actor && alive(p));
     }
-    if (!flight.origin) {
-      const body = word(arrow,28);
-      if (body) asm.simulate(body,0,0);
-      asm.position(out,asm.transform(arrow,0),0);
-      flight.origin = f.slice(out/4,out/4+3);
-    }
-    flight.elapsed += dt;
-    if (!flight.target) {
-      if (flight.elapsed>.75) remove(arrow);
-      return;
-    }
-    const part = word(word(flight.target,16),20);
-    if (!part || !word(part,8)) return;
-    // Follow the live ragdoll through its jump. Use game time so pause and
-    // slow motion also pause or slow the spell.
-    const u = Math.min(1,flight.elapsed/.50);
-    const v = out/4;
-    asm.position(out,asm.transform(part,0),0);
-    const dx = f[v]-flight.origin[0], dy = f[v+1]-flight.origin[1];
-    const arc = .9;
-    f[v] = flight.origin[0]+u*dx;
-    f[v+1] = flight.origin[1]+u*dy+arc*4*u*(1-u);
-    asm.setPosition(asm.transform(arrow,0),out,0);
-    if (u>=1) {
-      asm.damage(flight.target,part,arrow,0);
+    const transform=asm.transform(arrow,0);
+    const index=out/4;
+    if (!flight.position) startFlight(arrow,flight,out);
+    flight.elapsed+=dt;
+    if (flight.elapsed>=flightLimit) {
       remove(arrow);
       return;
     }
-    asm.project(out+16,camera,out,0);
-    const x=f[v+4], y=f[v+5];
-    f[v]+=1.08;
-    asm.project(out+16,camera,out,0);
-    return {x,y,length:Math.abs(f[v+4]-x),angle:Math.atan2(-dy-arc*4*(1-2*u),dx)};
+    const [x,y,z]=flight.position;
+    let [vx,vy]=flight.velocity;
+    const target=flight.target && word(word(flight.target,16),20);
+    let dx,dy;
+    if (target && word(target,8)) {
+      asm.position(out,asm.transform(target,0),0);
+      dx=f[index]-x;
+      dy=f[index+1]-y;
+      const distance=Math.hypot(dx,dy);
+      const heading=Math.atan2(vy,vx);
+      const correction=Math.atan2(dy,dx)-heading;
+      const error=Math.atan2(Math.sin(correction),Math.cos(correction));
+      // The shot starts at the bow's angle. Guidance builds over the first
+      // fraction of a second, and each update limits how far it can turn.
+      const steering=Math.min(1,flight.elapsed/.16);
+      const turn=Math.min(6,3.6+1.4/Math.max(.5,distance))*dt*steering;
+      const guided=heading+Math.max(-turn,Math.min(turn,error));
+      const speed=Math.hypot(vx,vy);
+      vx=Math.cos(guided)*speed;
+      vy=Math.sin(guided)*speed;
+    }
+    vy-=gravity*dt;
+    const stepX=vx*dt, stepY=vy*dt;
+    const stepSquared=stepX*stepX+stepY*stepY;
+    if (dx!==undefined && stepSquared>0) {
+      const nearest=Math.max(0,Math.min(1,(dx*stepX+dy*stepY)/stepSquared));
+      if (Math.hypot(dx-nearest*stepX,dy-nearest*stepY)<.39) {
+        melt(flight.target,out);
+        remove(arrow);
+        return;
+      }
+    }
+    flight.position=[x+stepX,y+stepY,z];
+    flight.velocity=[vx,vy];
+    positionFlight(transform,flight,out);
+  }
+
+  function startFlight(arrow,flight,out) {
+    const {asm,HEAPF32:f}=engine;
+    const index=out/4;
+    const transform=asm.transform(arrow,0);
+    const body=word(arrow,28);
+    let vx=0,vy=0;
+    if (body) {
+      asm.velocity(out,body,0);
+      vx=f[index];
+      vy=f[index+1];
+      asm.simulate(body,0,0);
+    }
+    asm.position(out,transform,0);
+    flight.position=f.slice(index,index+3);
+    const [x,y]=flight.position;
+    const tail=word(arrow,24);
+    if (tail && word(tail,8)) {
+      const tailBody=word(tail,16);
+      if (tailBody) asm.simulate(tailBody,0,0);
+      const tailTransform=asm.transform(tail,0);
+      asm.position(out,tailTransform,0);
+      flight.tail={component:tail,x:(f[index]-x)*arrowScale,y:(f[index+1]-y)*arrowScale,z:f[index+2]};
+      asm.getAngles(out,tailTransform,0);
+      flight.tail.angle=f[index+2];
+    }
+    flight.direction=flight.tail ? Math.atan2(-flight.tail.y,-flight.tail.x) : 0;
+    const launchSpeed=Math.hypot(vx,vy);
+    const heading=launchSpeed>.5 ? Math.atan2(vy,vx) : flight.direction;
+    const speed=Math.min(37,Math.max(18,launchSpeed));
+    flight.velocity=[Math.cos(heading)*speed,Math.sin(heading)*speed];
+    asm.getAngles(out,transform,0);
+    flight.angle=f[index+2];
+    const style=styles.get(arrow);
+    style.scales=[];
+    for (const component of [arrow,flight.tail?.component]) {
+      if (!component) continue;
+      const partTransform=asm.transform(component,0);
+      if (component!==arrow && asm.getParent(partTransform,0)===transform) continue;
+      asm.getScale(out,partTransform,0);
+      style.scales.push([component,f.slice(index,index+3)]);
+      f[index]*=arrowScale;
+      f[index+1]*=arrowScale;
+      asm.setScale(partTransform,out,0);
+    }
+  }
+
+  function positionFlight(transform,flight,out) {
+    const {asm,HEAPF32:f}=engine;
+    const index=out/4;
+    const [x,y]=flight.position;
+    f.set(flight.position,index);
+    asm.setPosition(transform,out,0);
+    const turn=Math.atan2(flight.velocity[1],flight.velocity[0])-flight.direction;
+    f.set([0,0,flight.angle+turn*radiansToDegrees],index);
+    asm.setAngles(transform,out,0);
+    const tail=flight.tail;
+    if (!tail || !word(tail.component,8)) return;
+    const tailTransform=asm.transform(tail.component,0);
+    const cos=Math.cos(turn), sin=Math.sin(turn);
+    f.set([x+tail.x*cos-tail.y*sin,y+tail.x*sin+tail.y*cos,tail.z],index);
+    asm.setPosition(tailTransform,out,0);
+    f.set([0,0,tail.angle+turn*radiansToDegrees],index);
+    asm.setAngles(tailTransform,out,0);
   }
   function remove(arrow) {
     flying.delete(arrow);
-    shots.delete(arrow);
+    restoreStyle(arrow);
     if (word(arrow,8)) engine.asm.removeArrow(arrow,0);
   }
   window.updateArchers = () => {
-    if (!engine) return;
-    if (!shots.size) {window.drawGodArrows([]);return;}
-    const camera = engine.asm.camera(0), dt = engine.asm.delta(0);
-    const frames = [];
-    if (camera) withVector(out => {
-      for (const actor of players.keys()) {
-        if (!alive(actor) || !byte(actor,93)) continue;
-        const bow = word(actor,28), arrow = bow && word(bow,40);
-        if (!arrow || !shots.has(arrow) || flying.has(arrow)) continue;
-        const tip = project(arrow,camera,out);
-        const tail = project(word(arrow,24),camera,out);
-        if (!tip || !tail) continue;
-        const dx=tip[0]-tail[0], dy=tip[1]-tail[1];
-        frames.push({drawn:true,x:(tip[0]+tail[0])/2,y:(tip[1]+tail[1])/2,
-          angle:Math.atan2(-dy,dx),length:Math.hypot(dx,dy)});
-      }
+    if (!flying.size) return;
+    const dt=Math.min(.06,engine.asm.delta(0));
+    if (dt<=0) return;
+    withVector(out => {
       for (const [arrow,flight] of flying) {
-        if (!word(arrow,8)) {flying.delete(arrow);continue;}
-        const sprite = follow(arrow,flight,camera,out,dt);
-        if (sprite) frames.push(sprite);
+        if (!word(arrow,8)) {
+          styles.delete(arrow);
+          flying.delete(arrow);
+        } else follow(arrow,flight,out,dt);
       }
     });
-    window.drawGodArrows(frames);
   };
 })();
