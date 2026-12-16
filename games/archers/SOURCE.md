@@ -19,6 +19,6 @@ Original downloaded byte hashes:
 
 The game wrapper polls the Archers controls endpoint on the configured game service. It sends a random tab key, current mode and synchronization counters. The sandbox receives only the two seats' temporary options through its own message port. It never receives owner credentials. Leaving the game expires the controls. The in-game store still checks the real score when saving selections.
 
-The God Arrow appears as a separate, temporary selection after an owner grant. It uses the default Unity projectile with a gold tint and a reduced flight scale. In flight it starts at the bow's release angle and steers toward a live opponent. On impact the native game awards the defeat while a single-color silhouette shrinks into the ground.
+The God Arrow appears as a temporary row in the native arrow list after an owner grant. It uses the default Unity projectile with a gold tint and a reduced flight scale. In flight it starts at the bow's release angle and steers toward a live opponent. On impact the native game awards the defeat while a single-color silhouette shrinks into the ground.
 
 Run the build, touch, save and grant tests with `node --test .github/scripts/archers-*.test.cjs`.

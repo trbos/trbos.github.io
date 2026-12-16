@@ -4,31 +4,7 @@
   const gold = '#eab537';
   const melts = [];
   const limbs = [[1,2,3,4],[4,5,6],[4,7,8],[1,9,10],[1,11,12]];
-  let layer, context, buttons;
-
-  window.renderGodArrowPicker = (mode, grants, selected) => {
-    if (!buttons && !grants.some(Boolean)) return;
-    if (!buttons) {
-      buttons = [0,1].map(seat => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'god-arrow-picker';
-        button.addEventListener('click', () => {
-          window.toggleGodArrow(seat);
-          game.focus({preventScroll:true});
-        });
-        document.body.append(button);
-        return button;
-      });
-    }
-    buttons.forEach((button,seat) => {
-      button.hidden = !grants[seat] || (mode==='single' && seat===1);
-      button.dataset.seat = seat;
-      button.dataset.mode = mode;
-      button.textContent = mode==='single' ? 'God Arrow' : 'P'+(seat+1)+' God Arrow';
-      button.setAttribute('aria-pressed',String(selected[seat]));
-    });
-  };
+  let layer, context;
 
   function drawMelt({pose, foot, size, center, start}, now) {
     const elapsed = now-start;

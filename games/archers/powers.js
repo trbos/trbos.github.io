@@ -10,7 +10,7 @@
   const gravity=5;
   const flightLimit=2.75;
   const radiansToDegrees=180/Math.PI;
-  let options = [], mode = '', engine, staminaActor;
+  let options = [], mode = '', engine, staminaActor, reloadActor;
   const word = (p, offset) => engine.HEAPU32[(p+offset) >>> 2];
   const byte = (p, offset) => engine.HEAPU8[p+offset];
   const list = p => {
@@ -24,16 +24,6 @@
   port.port1.onmessage = ({data}) => {
     options = Array.isArray(data) ? data.slice(0,2) : [];
     for (const seat of [0,1]) if (!active(seat,'god')) selected[seat] = false;
-    renderPicker();
-  };
-
-  function renderPicker() {
-    window.renderGodArrowPicker(mode, [0,1].map(seat=>active(seat,'god')), selected);
-  }
-  window.toggleGodArrow = seat => {
-    if (!active(seat,'god')) return;
-    selected[seat] = !selected[seat];
-    renderPicker();
   };
 
   function setMode(next) {
@@ -44,7 +34,6 @@
     selected.fill(false);
     mode = next;
     window.clearGoldMelts();
-    renderPicker();
     port.port1.postMessage(mode);
   }
 
@@ -57,18 +46,115 @@
     const listView = word(picker,16);
     const pvp = versus.delete(picker);
     const next = pvp ? 'pvp' : coop ? 'coop' : 'single';
-    if (mode !== next) pickers.clear();
+    if (mode!==next) {
+      for (const menu of pickers.values()) removeGodRow(menu);
+      pickers.clear();
+    }
     setMode(next);
-    const seat = pvp && !byte(listView,24) ? 1 : 0;
-    pickers.set(seat,{picker,score,listView,enabled:false,availableAds:new Set()});
+    const seat=pvp && !byte(listView,24) ? 1 : 0;
+    const old=pickers.get(seat);
+    if (old && old.picker!==picker) removeGodRow(old);
+    const row=old?.picker===picker ? old.row : null;
+    pickers.set(seat,{picker,score,listView,row,enabled:false,availableAds:new Set()});
   }
   on(7, (m,p,s) => register(m,p,s,false));
   on(8, (m,p,s) => register(m,p,s,true));
+  function menuSeat(seat,menu) {
+    return mode==='coop' && !byte(word(menu.picker,36),60) ? 1 : seat;
+  }
+
+  // Standard menu GameObjects supply the layout, scroll clipping, arrow art,
+  // and selection colors. The added row stays outside the stock save list.
+  function syncGodRow(seat,menu) {
+    const target=menuSeat(seat,menu);
+    const grant=active(target,'god');
+    const {asm}=engine;
+    if (menu.row && !word(menu.row.button,8)) menu.row=null;
+    if (grant && !menu.row) menu.row=createGodRow(menu);
+    const row=menu.row;
+    if (!row) return;
+    const equipped=grant && selected[target];
+    if (row.highlighted!==equipped) {
+      if (equipped) {
+        if (mode==='pvp') {
+          row.previous=list(word(menu.listView,16)).find(button=>button && byte(button,153));
+          if (row.previous) asm.unselectArrowButton(row.previous,0);
+        }
+        asm.selectArrowButton(row.button,0);
+      } else {
+        asm.unselectArrowButton(row.button,0);
+        if (row.previous && word(row.previous,8)) asm.selectArrowButton(row.previous,0);
+        row.previous=0;
+      }
+      row.highlighted=equipped;
+    }
+    if (row.visible!==grant) {
+      asm.setActive(asm.gameObject(row.button,0),Number(grant),0);
+      asm.layout(row.content,0);
+      row.visible=grant;
+    }
+  }
+
+  function createGodRow(menu) {
+    const {asm}=engine;
+    const standard=word(word(menu.listView,16),16);
+    if (!standard || !word(standard,8) || !word(standard,24) || !word(standard,32)) return null;
+    const source=asm.transform(standard,0);
+    const content=asm.getParent(source,0);
+    const button=asm.cloneInto(standard,content,0,0);
+    const buttonTransform=asm.transform(button,0);
+    asm.moveSibling(buttonTransform,asm.siblingIndex(source,0)+1,0);
+    const name=word(button,32);
+    const text=asm.cloneInto(word(button,24),asm.getParent(name,0),0,0);
+    const label=asm.transform(text,0);
+    withVector(out=>{
+      for (const [get,set] of [
+        [asm.anchorsMin,asm.setAnchorsMin],[asm.anchorsMax,asm.setAnchorsMax],
+        [asm.pivot,asm.setPivot],[asm.anchored,asm.setAnchored],[asm.sizeDelta,asm.setSizeDelta]
+      ]) {
+        get(out,name,0);
+        set(label,out,0);
+      }
+      const rgba=engine.HEAPF32;
+      asm.rect(out,name,0);
+      asm.fontSize(text,Math.max(10,Math.round(rgba[out/4+3]*.77)),0);
+      rgba.set([.22,.18,.08,1],out/4);
+      asm.graphicColor(text,out,0);
+      const image=word(button,48);
+      const type=asm.typeOf(word(button,72),0);
+      const artwork=asm.components(asm.gameObject(image,0),type,1,1,1,0,0,0);
+      rgba.set([1,.74,.24,1],out/4);
+      for (const graphic of list(artwork)) if (graphic) asm.graphicColor(graphic,out,0);
+    });
+    const title='GOD ARROW';
+    const string=asm.cloneString(title.length,0);
+    for (let i=0;i<title.length;i++) engine.HEAPU16[(string+12)/2+i]=title.charCodeAt(i);
+    asm.setText(text,string,0);
+    asm.alignText(text,3,0);
+    asm.overflowText(text,1,0);
+    asm.raycastTarget(text,0,0);
+    asm.setActive(asm.gameObject(name,0),0,0);
+    asm.setActive(asm.gameObject(text,0),1,0);
+    const stats=word(button,52);
+    if (stats) asm.setActive(asm.gameObject(stats,0),0,0);
+    asm.initButton(button,2147483647,0);
+    asm.unselectArrowButton(button,0);
+    return {button,content,visible:false,highlighted:false};
+  }
+
+  function removeGodRow(menu) {
+    const row=menu.row;
+    if (!row || !word(row.button,8)) return;
+    const {asm}=engine;
+    if (row.previous && word(row.previous,8)) asm.selectArrowButton(row.previous,0);
+    asm.destroy(asm.gameObject(row.button,0),0);
+  }
+
   function updatePicker(seat) {
     const menu = pickers.get(seat);
     if (!menu) return;
-    let target = seat;
-    if (mode === 'coop') target = byte(word(menu.picker,36),60) ? 0 : 1;
+    syncGodRow(seat,menu);
+    const target=menuSeat(seat,menu);
     const enabled = active(target,'arrows');
     if (enabled === menu.enabled) return;
     menu.enabled = enabled;
@@ -101,15 +187,22 @@
   // picker. Keep its real score so borrowed selections are not saved.
   function pick(m,control) {
     for (const [seat,menu] of pickers) {
+      const target=menuSeat(seat,menu);
+      if (menu.row && word(menu.row.button,16)===control) {
+        if (active(target,'god')) {
+          selected[target]=true;
+          syncGodRow(seat,menu);
+        }
+        return;
+      }
       const button=list(word(menu.listView,16)).find(b=>b && word(b,16)===control);
       if (!button || !byte(button,152)) continue;
-      const target=mode==='coop' && !byte(word(menu.picker,36),60) ? 1 : seat;
       if (selected[target]) {
         selected[target]=false;
         for (const [actor,player] of players) {
           if (player===target) regularArrows.delete(actor);
         }
-        renderPicker();
+        syncGodRow(seat,menu);
       }
       if (!menu.enabled || word(word(button,20),20)<=menu.score || byte(button,140)) return;
       const choose=mode==='coop' ? m.asm.coopPick : mode==='pvp' ? m.asm.pvpPick : m.asm.soloPick;
@@ -125,6 +218,7 @@
     const seat = word(input,32) === 273 ? 1 : 0;
     const actor = word(input,24);
     staminaActor = actor && active(seat,'stamina') ? actor : 0;
+    reloadActor = actor && active(seat,'reload') ? actor : 0;
     refillStamina(staminaActor);
     if (!actor) return;
     const bow = word(actor,28);
@@ -140,21 +234,27 @@
       const slots=word(magazine,20);
       if (slots && word(slots,12)>0) m.asm.refill(magazine,0);
     }
-    if (byte(actor,93)) {
-      const string = word(bow,16), middle = word(string,24);
-      if (!middle) return;
-      withVector(out => {
-        m.asm.localPosition(out,middle,0);
-        m.HEAPF32[out/4] = m.HEAPF32[(string+32)/4];
-        m.asm.setLocalPosition(middle,out,0);
-      });
-    }
+    if (byte(actor,93)) chargeBow(bow);
   }
+
+  function chargeBow(bow) {
+    const string=word(bow,16), middle=word(string,24);
+    if (!middle || byte(string,52)) return;
+    const {asm,HEAPF32:f}=engine;
+    withVector(out=>{
+      asm.localPosition(out,middle,0);
+      f[out/4]=f[(string+32)/4];
+      asm.setLocalPosition(middle,out,0);
+    });
+    asm.pullString(string,0,0);
+  }
+
   on(1,update);
   on(2,update);
   on(14,()=>{
     refillStamina(staminaActor);
-    staminaActor=0;
+    if (alive(reloadActor) && byte(reloadActor,93)) chargeBow(word(reloadActor,28));
+    staminaActor=reloadActor=0;
   });
   function refillStamina(actor) {
     if (!alive(actor)) return;
@@ -244,8 +344,10 @@
   });
   on(4, (m,actor) => {
     if (!players.has(actor) || !byte(actor,93)) return;
-    const arrow = word(word(actor,28),40);
+    const bow=word(actor,28);
+    const arrow=word(bow,40);
     if (!arrow) return;
+    if (active(players.get(actor),'reload')) chargeBow(bow);
     if (isGodArrow(actor,arrow)) {
       tintArrow(actor,arrow);
       flying.set(arrow,{actor,elapsed:0});

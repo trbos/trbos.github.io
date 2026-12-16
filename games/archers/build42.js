@@ -71,7 +71,14 @@
       setPosition:1680, delta:1350, defeat:8658, removeArrow:8617, simulate:2325,
       initBow:21154, getColor:3685, setColor:3286, getScale:1349, setScale:1378,
       getAngles:3688, setAngles:3687, getParent:880, velocity:996,
-      soloPick:48846, coopPick:48830, pvpPick:48824
+      soloPick:48846, coopPick:48830, pvpPick:48824,
+      cloneInto:18613, destroy:928, moveSibling:18592, siblingIndex:18591,
+      layout:9152, cloneString:38204, setText:23524, fontSize:23510,
+      alignText:3870, overflowText:4439, graphicColor:23751, raycastTarget:23749,
+      anchorsMin:1965, setAnchorsMin:1964, anchorsMax:2409, setAnchorsMax:1681,
+      pivot:1759, setPivot:2408, anchored:911, setAnchored:1218,
+      sizeDelta:1421, setSizeDelta:1551, rect:902,
+      selectArrowButton:48865, unselectArrowButton:48867, pullString:21150
     };
     const exports = [];
     for (const [name, index] of Object.entries(methods)) {
