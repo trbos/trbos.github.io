@@ -27,9 +27,17 @@
       const body = offset + size.length;
       const call = [0x41,kind,0x20,0, ...(arg === undefined ? [0x41,0] : [0x20,arg]),
         0x41,...leb(slot),0x11,2,0];
-      const next = leb(length + call.length);
+      let extra = call.length;
+      // Restore granted stamina after the current input has been processed,
+      // before Unity renders its meter. The four updates end in a single exit.
+      if (kind===1 || kind===2) {
+        const after = [0x41,14,0x41,0,0x41,0,0x41,...leb(slot),0x11,2,0];
+        changes.push([body+length-1,0,after]);
+        extra += after.length;
+      }
+      const next = leb(length + extra);
       changes.push([offset, size.length, next], [body+locals, 0, call]);
-      growth += call.length + next.length - size.length;
+      growth += extra + next.length - size.length;
     }
     // KeyboardInput.Update and KeyboardBurstInput.Update
     listen(17258231,314,3,1);
@@ -37,6 +45,38 @@
     // ClickInput.Update and ClickBurstInput.Update
     listen(17259424,370,5,2);
     listen(17260121,371,7,2);
+    // Bow.SetArrow, Stickman.Fire, Stickman.Damage(bodyPart, arrow),
+    // Arrow.OnDestroy, ArrowPick.Init, ArrowPickPvE.Init and ArrowPickPvP.Init.
+    listen(10768932,294,3,3,1);
+    listen(943347,65,1,4);
+    listen(10813200,170,1,5,2);
+    listen(17254731,173,1,6);
+    listen(10782876,829,3,7,1);
+    listen(17273945,1817,3,8,1);
+    listen(17272879,111,1,9,1);
+
+    // BotStickman.Update and Stickman.OnDestroy.
+    listen(17337969,112,3,10);
+    listen(17329690,58,1,11);
+
+    // Unity Button.OnPointerClick / OnSubmit for temporary borrowed arrows.
+    listen(11751804,119,1,12,1);
+    listen(11751547,255,1,13);
+
+    // Expose only the existing Unity methods used by the game adapter.
+    const methods = {
+      transform:522, gameObject:566, position:631, camera:12369, project:6324,
+      typeOf:10850, components:2774, rendererEnabled:2446, initButton:21216,
+      refill:21144, localPosition:1217, setLocalPosition:1867, changeStamina:49341,
+      setPosition:1680, delta:1350, damage:21330, removeArrow:8617, simulate:2325,
+      soloPick:48846, coopPick:48830, pvpPick:48824
+    };
+    const exports = [];
+    for (const [name, index] of Object.entries(methods)) {
+      exports.push(...leb(name.length), ...new TextEncoder().encode(name), 0, ...leb(index));
+    }
+    changes.push([0xf90e,4,[...leb(0x97e+exports.length),...leb(348+Object.keys(methods).length)]],
+      [0x1028e,0,exports]);
     changes.push([0x437e6,4,leb(0x1163446+growth)]);
     const chunks = [];
     let pos = 0;

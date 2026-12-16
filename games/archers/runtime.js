@@ -81,7 +81,7 @@
         return 'no-store';
       },
       preMainLoop(){state.loopEntries=(state.loopEntries||0)+1;},
-      postMainLoop(){state.frames++;if(scan)scan();},
+      postMainLoop(){state.frames++;if(scan)scan();window.updateArchers?.();},
       onAbort(message){fail(message||'Game engine aborted.');},
       quit(status,error){if(status!==0)fail(error||'Game engine stopped ('+status+').');throw error;},
       showBanner(message,type){if(type==='error')fail(message);}

@@ -205,6 +205,7 @@
     if (!fields) return;
     host.hidden = currentRoute !== 'owner'; fields.login.hidden = verified; fields.controls.hidden = !verified;
     fields.showBoosts(verified && currentRoute === 'owner');
+    fields.showArchers(verified && currentRoute === 'owner');
     fields.history.hidden = !verified; backups?.setOwner(verified); gameRequests?.setOwner(verified);
     for (const field of [fields.username,fields.pin,fields.signin,fields.name,fields.auto]) field.disabled = busy;
     fields.name.readOnly = pending?.target === selectedTarget;
@@ -544,6 +545,86 @@
     } catch(error) {if(version===epoch&&[401,403].includes(error.status))forget();throw error;}
   }
 
+  async function gameControlRequest(path,body,timeout,signal) {
+    if (!session || !verified) throw new RequestError(401);
+    if (session.expiresAt <= Date.now()/1000 + 60 || session.boostOrigin !== origins.polytrack) {
+      if (!await checkOwner(session,epoch) || !verified) throw new RequestError(401);
+    }
+    // Only the authenticated site-control response can select the destination.
+    return request(session.boostOrigin + path, {
+      method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer ' + session.accessToken},
+      body:JSON.stringify(body),signal
+    },timeout);
+  }
+
+  function mountArchers() {
+    const section = document.createElement('section');
+    section.className = 'owner-boosts owner-archers';
+    section.hidden = true;
+    section.innerHTML = '<div><h2>Ragdoll Archers</h2><button type="button">Refresh</button></div>' +
+      '<ul aria-label="Online archers"></ul><p role="status"></p>';
+    fields.history.before(section);
+    const list = section.querySelector('ul'), message = section.querySelector('p');
+    const labels = {god:'God Arrow', stamina:'Infinite stamina', reload:'No reload', arrows:'All arrows'};
+    const modes = {single:'Solo',pvp:'PvP',coop:'Co-op'};
+    let ticket=0, pending=false, timer, previous='';
+    function show(games) {
+      if (!Array.isArray(games)) throw new RequestError();
+      const snapshot = JSON.stringify(games);
+      message.textContent = games.length ? '' : 'No players online.';
+      if (snapshot === previous) return;
+      previous = snapshot;
+      const rows = [];
+      for (const game of games) {
+        if (!/^[0-9a-f-]{36}$/.test(game?.id) || !Object.hasOwn(modes,game.mode) || !Array.isArray(game.seats)) continue;
+        game.seats.forEach((state,seat)=>{
+          const row = document.createElement('li'), name = document.createElement('span');
+          const controls = document.createElement('div');
+          name.textContent = 'Player '+(seat+1)+' · '+modes[game.mode]+' · '+game.id.slice(0,6).toUpperCase();
+          for (const [option,label] of Object.entries(labels)) {
+            const button = document.createElement('button');
+            button.type = 'button'; button.textContent = label;
+            button.setAttribute('aria-pressed',String(state[option]===true));
+            button.addEventListener('click',()=>void run({action:'set',id:game.id,seat,option,enabled:!state[option]}));
+            controls.append(button);
+          }
+          row.append(name,controls); rows.push(row);
+        });
+      }
+      list.replaceChildren(...rows);
+    }
+    async function run(body={action:'list'}) {
+      if (section.hidden || document.hidden || (pending && body.action === 'list')) return;
+      clearTimeout(timer);
+      // A grant takes priority over an in-flight roster refresh.
+      const current = ++ticket;
+      pending = true;
+      if (body.action === 'set') for (const btn of list.querySelectorAll('button')) btn.disabled=true;
+      try {
+        const result = await gameControlRequest('/archers/controls',body);
+        if (current === ticket) show(result.games);
+      } catch (error) {
+        if (current !== ticket) return;
+        if ([401,403].includes(error.status)) {forget();return;}
+        message.textContent = error.status === 409 ? 'Player disconnected.' : 'Unable to reach Archers.';
+      } finally {
+        if (current === ticket) {
+          for (const btn of list.querySelectorAll('button')) btn.disabled=false;
+          pending = false;
+          timer=setTimeout(()=>void run(),5000);
+        }
+      }
+    }
+    section.querySelector('button').addEventListener('click',()=>void run());
+    document.addEventListener('visibilitychange',()=>void run());
+    return enabled=>{
+      if (enabled === !section.hidden) return;
+      ++ticket; clearTimeout(timer); section.hidden=!enabled;
+      pending=false; previous=''; list.replaceChildren(); message.textContent='';
+      if (enabled) void run();
+    };
+  }
+
   function mountBoosts() {
     const section = document.createElement('section');
     section.className = 'owner-boosts';
@@ -708,16 +789,8 @@
       closePreview();
     });
 
-    async function boostRequest(body,timeout,signal) {
-      if (!session || !verified) throw new RequestError(401);
-      if (session.expiresAt <= Date.now()/1000 + 60 || session.boostOrigin !== origins.polytrack) {
-        if (!await checkOwner(session,epoch) || !verified) throw new RequestError(401);
-      }
-      // Only the authenticated site-control response can select the destination.
-      return request(session.boostOrigin + '/polytrack/boosts', {
-        method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer ' + session.accessToken},
-        body:JSON.stringify(body),signal
-      },timeout);
+    function boostRequest(body,timeout,signal) {
+      return gameControlRequest('/polytrack/boosts',body,timeout,signal);
     }
 
     function showPlayers(drivers, announce = true) {
@@ -896,6 +969,7 @@
       recover:controls.querySelector('.site-owner-recover'),status:host.querySelector('.site-owner-status'),history:host.querySelector('.site-owner-log')
     };
     fields.showBoosts = mountBoosts();
+    fields.showArchers = mountArchers();
     login.addEventListener('submit',signin); controls.addEventListener('submit',rotate);
     for (const button of fields.targets) button.addEventListener('click',() => selectTarget(button.dataset.target));
     fields.recover.addEventListener('click',() => {if (!busy && pending) {recoveryAt = 0;void performRotation(pending.name,pending.automatic,true,pending.target);}});

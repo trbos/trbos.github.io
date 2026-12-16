@@ -14,3 +14,11 @@ Original downloaded byte hashes:
 - `eb8d005d31d7319e73a2be6cf35778c9.framework.js.br`: `8f213ab3daeebb6b223c793b83743e48d6f23a9e9db373c8cbfb9e5e88a123fe` (354890 decoded bytes)
 - `b78e2f19aeeb36e72ad0c25ba1389c0c.data.br`: `ecea7d82f5f8e07cf3b52a4f912066b2f4d7ee551c3f9fc9bb22ea0ff7ea6e77` (5796999 decoded bytes)
 - `d47cbbbcaabab6b66593391aec42e135.wasm.br`: `385197d83e01941d5ecd45a0985ca2607e65640359e6d6c21367de5e0d54f2c4` (21347382 decoded bytes)
+
+## TRBOS custom controls
+
+The game wrapper polls the Archers controls endpoint on the configured game service. It sends a random tab key, current mode and synchronization counters. The sandbox receives only the two seats' temporary options through its own message port. It never receives owner credentials. Leaving the game expires the controls. The in-game store still checks the real score when saving selections.
+
+The God Arrow uses the owner's supplied held and flying PNGs. The flying sprite was isolated by color and connected-component masking, with a warm edge correction. During play, the overlay follows Unity's projected coordinates. The game handles damage, death and scoring. The melt animation uses the last joint positions before the enemy despawns.
+
+Run the build, touch, save and grant tests with `node --test .github/scripts/archers-*.test.cjs`.

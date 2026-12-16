@@ -16,7 +16,7 @@ test('the native mode selector is available on iPad and desktop',()=>{
   }
 });
 test('the verified build accepts the input adapter and rejects unknown binaries',async()=>{
-  const context={window:{},crypto,Blob,WebAssembly};
+  const context={window:{},crypto,Blob,WebAssembly,TextEncoder};
   vm.runInNewContext(read('build42.js'),context);
   const bridge=context.window.ArchersBridge;
   const bytes=require('node:zlib').gunzipSync(fs.readFileSync(path.join(dir,'Build/crazygames-42.wasm.gz')));
@@ -50,4 +50,50 @@ test('two simultaneous touches stay independent and cancel releases held input',
   touch('pointerdown',3,135,480);
   events[2]();
   assert.deepEqual(sent.slice(-2),[['keydown','ArrowRight'],['keyup','ArrowRight']]);
+});
+
+function gameFixture(mode) {
+  const callbacks={}, hits=[], arrows=[], port1={postMessage(){}};
+  const context={URL,document:{baseURI:'https://trbos.github.io/games/archers/'},parent:{postMessage(){}},
+    MessageChannel:class{constructor(){this.port1=port1;this.port2={};}},
+    ArchersBridge:{on:(n,fn)=>callbacks[n]=fn},drawGodArrows:items=>arrows.push(items)};
+  context.window=context;
+  vm.runInNewContext(read('powers.js'),context);
+  const buffer=new ArrayBuffer(16384),u=new Uint32Array(buffer),f=new Float32Array(buffer),b=new Uint8Array(buffer);
+  const put=(ptr,offset,value)=>{u[(ptr+offset)/4]=value;};
+  const m={HEAPU32:u,HEAPF32:f,HEAPU8:b,HEAP32:new Int32Array(buffer),
+    stackSave:()=>0,stackRestore(){},stackAlloc:()=>12000,asm:{
+      transform:ptr=>ptr,camera:()=>1,position:(out,p)=>{f[out/4]=p;},project:(out,c,p)=>{f[out/4]=f[p/4];},
+      damage:(target,part,arrow)=>hits.push([target,arrow]),changeStamina:(p,d)=>{f[(p+140)/4]+=d;},
+      delta:()=>.25,removeArrow(){},setPosition(){},simulate(){}
+    }};
+  if(mode==='pvp'){callbacks[9](m,64);callbacks[7](m,64,0);}
+  else callbacks[8](m,64,0);
+  const actors=[1024,2048,3072];
+  for(const [i,actor] of actors.entries()){
+    put(actor,8,1);put(actor,16,actor+300);put(actor+300,20,actor+500);put(actor+500,8,1);
+    put(actor,28,actor+600);put(actor+600,40,actor+700);put(actor+700,8,1);
+    put(actor+800,24,actor);put(actor+800,32,i?273:119);
+    f[(actor+136)/4]=100;f[(actor+140)/4]=50;
+  }
+  const tick=()=>{for(const actor of actors.slice(0,2)){callbacks[1](m,actor+800);callbacks[14](m);}};
+  const shoot=actor=>{b[actor+93]=1;callbacks[4](m,actor);b[actor+93]=0;};
+  return {grant:data=>port1.onmessage({data}),tick,shoot,bot:()=>callbacks[10](m,actors[2]),
+    frame:context.updateArchers,hits,arrows,stamina:actor=>f[(actor+140)/4],actors};
+}
+test('God Arrow and stamina apply to the granted seat only and can be revoked',()=>{
+  const game=gameFixture('pvp'),[first,second]=game.actors;
+  game.grant([{}, {god:true,stamina:true}]);game.tick();
+  assert.equal(game.stamina(first),50);assert.equal(game.stamina(second),100);
+  game.shoot(first);game.shoot(second);game.frame();
+  assert.equal(game.arrows.at(-1).length,1);
+  game.frame();assert.deepEqual(game.hits,[[first,second+700]]);
+  game.grant([]);game.shoot(second);game.frame();game.frame();
+  assert.equal(game.hits.length,1);
+});
+test('a co-op shot waits for a live enemy and never targets the other player',()=>{
+  const game=gameFixture('coop'),[first,,bot]=game.actors;
+  game.grant([{god:true},{}]);game.tick();game.shoot(first);game.frame();
+  assert.deepEqual(game.hits,[]);
+  game.bot();game.frame();assert.deepEqual(game.hits,[[bot,first+700]]);
 });
