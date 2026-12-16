@@ -48,3 +48,6 @@
 .owner-drive h3{min-width:0;overflow-wrap:anywhere;font-size:14px;margin:0}
 .owner-boosts .owner-drive-keys{display:block;padding:12px;border:1px solid var(--line);border-radius:8px}
 .owner-drive-keys:focus{outline:2px solid var(--accent);outline-offset:2px}
+
+.owner-boosts li .owner-player-select{min-width:0;flex:1;display:grid;justify-items:start;gap:2px;padding:4px 0;color:var(--text);background:transparent;text-align:left}
+.owner-player-select:hover bdi,.owner-player-select:focus-visible bdi{text-decoration:underline}

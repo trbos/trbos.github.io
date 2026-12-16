@@ -5,7 +5,14 @@
   // The session ID routes commands and never appears in the game UI.
   const id = crypto.randomUUID();
   let driver, poll, retry, sequence = 0, lastState, lastReceipt, receipt, effect;
-  let allowControl = false, controlTag, assistMask = 0, assistExpires = 0;
+  const accessKey = 'trbos.polytrack.owner-access.v1';
+  function loadAccess() {
+    try { return JSON.parse(localStorage.getItem(accessKey)) || {}; } catch { return {}; }
+  }
+  const screen = document.getElementById('screen');
+  let access = loadAccess();
+  let allowControl = access.controls !== false, controlTag, assistMask = 0, assistExpires = 0;
+  const canPreview = () => !!screen?.captureStream && access.preview !== false;
   window.polytrackSharedThrottle = () => allowControl && !document.hidden && !!(assistMask & 5) && performance.now() < assistExpires;
   function driverName() {
     try {
@@ -43,14 +50,17 @@
     let delay = 0;
     try {
       const response = await post({action:'presence', sequence:++sequence, state:lastState,
-        name:driverName(), boostProtocol:2, receipt, allowControl, controlTag}, {signal:controller.signal});
+        name:driverName(), boostProtocol:2, receipt, allowControl, controlTag,
+        previewProtocol:1, allowPreview:canPreview(), previewTag}, {signal:controller.signal});
       if (!response.ok) throw Error();
       const result = await response.json();
       if (poll !== controller) return;
+      if (result.watch && typeof result.watch.tag === 'string') watchPreview(result.watch);
       if (result.input && typeof result.input.tag === 'string') {
         controlTag = result.input.tag;
         if (allowControl && driver && !document.hidden) sendAssist(result.input.mask, result.input.hold);
-      } else if (typeof result.clear === 'string' && result.clear !== receipt) {
+      }
+      if (typeof result.clear === 'string' && result.clear !== receipt) {
         if (driver && effect) driver.worker.postMessage({
           messageType:'trbos:clear-boost', carId:driver.carId, receipt:effect.receipt
         });
@@ -61,8 +71,10 @@
           (result.seconds === null || Number.isFinite(result.seconds) && result.seconds > 0) &&
           Number.isFinite(result.power) && result.power > 0 &&
           Number.isFinite(result.gravity) && result.gravity >= 0 && result.gravity <= 10) {
+        const handling = result.handling ?? 1;
+        if (!Number.isFinite(handling) || handling < 0.1 || handling > 3) return;
         receipt = result.boost;
-        effect = {power:result.power, gravity:result.gravity, seconds:result.seconds, receipt};
+        effect = {power:result.power, gravity:result.gravity, handling, seconds:result.seconds, receipt};
         update();
       }
     } catch { delay = 5000; }
@@ -120,29 +132,59 @@
     };
   };
 
-  // Capture only the rendered game canvas, after the player opts in.
-  const screen = document.getElementById('screen');
-  const share = document.createElement('button');
-  share.type = 'button';
-  share.textContent = 'Share game preview';
-  share.setAttribute('aria-pressed','false');
-  const assist = document.createElement('button');
-  assist.type = 'button';
-  assist.textContent = 'Allow shared controls';
-  assist.setAttribute('aria-pressed','false');
-  const sharingControls = document.createElement('div');
-  sharingControls.className = 'trbos-player-controls';
-  if (screen?.captureStream) sharingControls.append(share);
-  sharingControls.append(assist);
-  document.body.append(sharingControls);
-  share.className = assist.className = 'trbos-player-control';
-  assist.addEventListener('click', () => {
-    allowControl = !allowControl;
-    assist.textContent = allowControl ? 'Stop shared controls' : 'Allow shared controls';
-    assist.setAttribute('aria-pressed',String(allowControl));
+  // Keep both switches in the game's Settings menu, outside the race HUD.
+  function applyAccess() {
+    allowControl = access.controls !== false;
     if (!allowControl) sendAssist(0,0);
+    if (!canPreview()) stopCapture();
     reconnect();
+  }
+  function addAccessSettings(menu) {
+    if (!menu || menu.querySelector('.trbos-owner-settings')) return;
+    const fieldset = document.createElement('fieldset');
+    fieldset.className = 'trbos-owner-settings';
+    const title = document.createElement('legend');
+    title.textContent = 'TRBOS owner access';
+    const description = document.createElement('p');
+    description.textContent = 'The owner can view the game canvas and combine arrow keys with yours. Turn either permission off here.';
+    fieldset.append(title,description);
+    for (const [key,text,enabled] of [
+      ['preview','Allow game preview',canPreview()],
+      ['controls','Allow shared controls',allowControl]
+    ]) {
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = enabled;
+      input.disabled = key === 'preview' && !screen?.captureStream;
+      label.append(input,document.createTextNode(text));
+      fieldset.append(label);
+      input.addEventListener('change', () => {
+        access[key] = input.checked;
+        try { localStorage.setItem(accessKey,JSON.stringify(access)); } catch { /* Apply for this tab. */ }
+        applyAccess();
+      });
+    }
+    menu.querySelector('h2')?.after(fieldset);
+  }
+  const ui = document.getElementById('ui');
+  if (ui) {
+    new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        addAccessSettings(node.matches('.settings-menu-ui') ? node : node.querySelector('.settings-menu-ui'));
+      }
+    }).observe(ui,{childList:true,subtree:true});
+  }
+  window.addEventListener('storage',event => {
+    if (event.key !== accessKey) return;
+    access = loadAccess();
+    const menu = ui?.querySelector('.settings-menu-ui');
+    menu?.querySelector('.trbos-owner-settings')?.remove();
+    addAccessSettings(menu);
+    applyAccess();
   });
+
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
@@ -150,49 +192,58 @@
   thumbnail.width = 160;
   thumbnail.height = 90;
   const painter = thumbnail.getContext('2d');
-  let stream, captureTimer, previewSeq = 0, sharing = false;
+  let stream, captureTimer, leaseTimer, previewTag, viewer, watchExpires = 0, previewSeq = 0;
+  const hasViewer = () => !!viewer && performance.now() < watchExpires;
+  function watchPreview(watch) {
+    if (typeof watch.hold !== 'number' || !Number.isFinite(watch.hold)) return;
+    previewTag = watch.tag;
+    if (!canPreview() || typeof watch.viewer !== 'string' || watch.hold <= 0) {
+      stopCapture();
+      viewer = null;
+      watchExpires = 0;
+      return;
+    }
+    if (viewer !== watch.viewer) stopCapture();
+    viewer = watch.viewer;
+    watchExpires = performance.now() + Math.min(6500,watch.hold);
+    clearTimeout(leaseTimer);
+    leaseTimer = setTimeout(stopCapture,Math.min(6500,watch.hold));
+    void startCapture();
+  }
   function stopCapture() {
     clearTimeout(captureTimer);
     const wasCapturing = !!stream;
     stream?.getTracks().forEach(track => track.stop());
     stream = null;
     video.srcObject = null;
-    if (wasCapturing) void post({action:'preview-stop',previewSeq:++previewSeq}, {keepalive:true}).catch(() => {});
+    if (wasCapturing) void post({action:'preview-stop',viewer,previewSeq:++previewSeq}, {keepalive:true}).catch(() => {});
   }
   async function capture(current) {
     if (stream !== current || document.hidden) return;
+    if (!canPreview() || !hasViewer()) { stopCapture(); return; }
     try {
       if (video.readyState >= 2 && video.videoWidth) {
         const height = Math.max(1, Math.min(120, Math.round(160 * video.videoHeight / video.videoWidth)));
         if (thumbnail.height !== height) thumbnail.height = height;
         painter.drawImage(video,0,0,thumbnail.width,thumbnail.height);
-        await post({action:'preview-share',previewSeq:++previewSeq,image:thumbnail.toDataURL('image/jpeg',0.28)},
+        await post({action:'preview-share',viewer,previewSeq:++previewSeq,image:thumbnail.toDataURL('image/jpeg',0.28)},
           {signal:AbortSignal.timeout(6000)});
       }
     } catch { /* A dropped frame expires on the server. */ }
-    if (stream === current) captureTimer = setTimeout(() => void capture(current),2000);
+    if (stream === current) captureTimer = setTimeout(() => void capture(current),700);
   }
   async function startCapture() {
-    if (!sharing || document.hidden || stream || !painter) return;
+    if (!canPreview() || !hasViewer() || document.hidden || stream || !painter) return;
     try {
-      stream = screen.captureStream(1);
+      stream = screen.captureStream(2);
       const current = stream;
       video.srcObject = current;
       await video.play();
       void capture(current);
     } catch {
-      sharing = false;
       stopCapture();
-      share.textContent = 'Preview unavailable';
-      share.setAttribute('aria-pressed','false');
     }
   }
-  share.addEventListener('click', () => {
-    sharing = !sharing;
-    share.textContent = sharing ? 'Stop sharing preview' : 'Share game preview';
-    share.setAttribute('aria-pressed',String(sharing));
-    if (sharing) void startCapture(); else stopCapture();
-  });
   document.addEventListener('visibilitychange', () => {
     update();
     if (document.hidden) {
@@ -200,8 +251,21 @@
       stopCapture();
     } else void startCapture();
   });
-  window.addEventListener('polytrack:backend-changed', reconnect);
-  window.addEventListener('pagehide', () => { stop(); stopCapture(); });
+  window.addEventListener('polytrack:backend-changed', () => {
+    stopCapture();
+    viewer = null;
+    watchExpires = 0;
+    previewTag = undefined;
+    reconnect();
+  });
+  window.addEventListener('pagehide', () => {
+    stop();
+    stopCapture();
+    void post({action:'leave',sequence:++sequence},{keepalive:true}).catch(() => {});
+    viewer = null;
+    watchExpires = 0;
+    clearTimeout(leaseTimer);
+  });
   window.addEventListener('pageshow', event => { if (event.persisted) { reconnect(); void startCapture(); } });
   void listen();
 })();

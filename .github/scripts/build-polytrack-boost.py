@@ -34,6 +34,10 @@ with tempfile.TemporaryDirectory() as folder:
     injection = step.replace("      local.get 8", """      global.get 1
       f32.const 1
       f32.ne
+      global.get 3
+      f32.const 1
+      f32.gt
+      i32.or
       if
         local.get 14
         local.get 8
@@ -69,7 +73,19 @@ with tempfile.TemporaryDirectory() as folder:
         f32.mul
 """
     assert update and update[0].count(step) == 1 and update[0].count(drive_force) == 1
-    patched = update[0].replace(step, injection).replace(drive_force, scaled_force)
+    # Scale front-wheel steering's speed-dependent curve. The upper limit
+    # keeps the steering angle below 40 degrees at low speed.
+    steering_curve = """      f32.const 0x1.8cccccp+0 (;=1.55;)
+      call 93
+      f32.div
+"""
+    assert update[0].count(steering_curve) == 1
+    steering = steering_curve + """      global.get 3
+      f32.mul
+      f32.const 0.69
+      f32.min
+"""
+    patched = update[0].replace(step, injection).replace(drive_force, scaled_force).replace(steering_curve, steering)
     text = text[:update.start()] + patched + text[update.end():]
     helper = r"""
   ;; Change horizontal chassis velocity before collision integration.
@@ -78,7 +94,7 @@ with tempfile.TemporaryDirectory() as folder:
     (local $x f32) (local $y f32) (local $z f32) (local $w f32)
     (local $forwardX f32) (local $forwardZ f32) (local $length f32)
     (local $velocityX f32) (local $velocityZ f32) (local $speed f32) (local $delta f32)
-    (local $limit f32) (local $scale f32)
+    (local $limit f32) (local $scale f32) (local $grip f32) (local $direction f32)
     (if (i32.eq (i32.load offset=168 (local.get $car)) (i32.const -1))
       (then
         (if (i32.or
@@ -96,9 +112,11 @@ with tempfile.TemporaryDirectory() as folder:
                 (if (f32.gt (local.get $speed) (local.get $limit))
                   (then
                     (local.set $scale (f32.div (local.get $limit) (local.get $speed)))
-                    (f32.store offset=312 (local.get $chassis) (f32.mul (local.get $velocityX) (local.get $scale)))
-                    (f32.store offset=320 (local.get $chassis) (f32.mul (local.get $velocityZ) (local.get $scale)))))
-                (return)))
+                    (local.set $velocityX (f32.mul (local.get $velocityX) (local.get $scale)))
+                    (local.set $velocityZ (f32.mul (local.get $velocityZ) (local.get $scale)))
+                    (f32.store offset=312 (local.get $chassis) (local.get $velocityX))
+                    (f32.store offset=320 (local.get $chassis) (local.get $velocityZ))))))
+
             (local.set $x (f32.load offset=140 (local.get $car)))
             (local.set $y (f32.load offset=144 (local.get $car)))
             (local.set $z (f32.load offset=148 (local.get $car)))
@@ -121,10 +139,23 @@ with tempfile.TemporaryDirectory() as folder:
             (local.set $speed (f32.add
               (f32.mul (local.get $velocityX) (local.get $forwardX))
               (f32.mul (local.get $velocityZ) (local.get $forwardZ))))
-            ;; Add 10 m/s² per unit of boost above 1× and cap added forward speed.
-            (local.set $delta (f32.min
-              (f32.mul (f32.sub (global.get 1) (f32.const 1)) (f32.const 0.01))
-              (f32.max (f32.const 0) (f32.sub (f32.const 100) (local.get $speed)))))
+            ;; Reduce the component perpendicular to the car when grounded.
+            ;; Keep existing forward momentum and vertical velocity.
+            (local.set $grip (f32.mul (f32.max (f32.const 0)
+              (f32.sub (global.get 3) (f32.const 1))) (f32.const 0.003)))
+            (local.set $velocityX (f32.sub (local.get $velocityX)
+              (f32.mul (local.get $grip) (f32.sub (local.get $velocityX) (f32.mul (local.get $forwardX) (local.get $speed))))))
+            (local.set $velocityZ (f32.sub (local.get $velocityZ)
+              (f32.mul (local.get $grip) (f32.sub (local.get $velocityZ) (f32.mul (local.get $forwardZ) (local.get $speed))))))
+            ;; Add thrust in the selected direction only after the car has
+            ;; slowed to a stop or is already moving that way.
+            (local.set $direction (global.get 4))
+            (local.set $speed (f32.mul (local.get $speed) (local.get $direction)))
+            (if (f32.ge (local.get $speed) (f32.const -0.25))
+              (then
+                (local.set $delta (f32.mul (local.get $direction) (f32.min
+                  (f32.mul (f32.max (f32.const 0) (f32.sub (global.get 1) (f32.const 1))) (f32.const 0.01))
+                  (f32.max (f32.const 0) (f32.sub (f32.const 100) (local.get $speed))))))))
             (f32.store offset=312 (local.get $chassis)
               (f32.add (local.get $velocityX) (f32.mul (local.get $forwardX) (local.get $delta))))
             (f32.store offset=320 (local.get $chassis)
@@ -135,8 +166,12 @@ with tempfile.TemporaryDirectory() as folder:
     first_export = text.index('  (export "j"')
     text = text[:first_export] + '''  (global (;1;) (mut f32) (f32.const 1))
   (global (;2;) (mut f32) (f32.const 1))
+  (global (;3;) (mut f32) (f32.const 1))
+  (global (;4;) (mut f32) (f32.const 1))
   (export "trbosEnginePower" (global 1))
   (export "trbosGravity" (global 2))
+  (export "trbosHandling" (global 3))
+  (export "trbosDriveDirection" (global 4))
 ''' + text[first_export:]
     wat.write_text(text)
     subprocess.run(["wat2wasm", wat, "-o", output], check=True)

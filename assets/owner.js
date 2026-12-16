@@ -119,6 +119,10 @@
   }
   async function request(url, options = {}, timeout = 12000, limit = 131072) {
     const controller = new AbortController();
+    const external = options.signal;
+    if (external?.aborted) throw new RequestError();
+    const cancel = () => controller.abort();
+    external?.addEventListener('abort',cancel,{once:true});
     let timer;
     const deadline = new Promise((_,reject) => {timer = setTimeout(() => {
       controller.abort();reject(new RequestError());
@@ -138,7 +142,7 @@
     })();
     try {return await Promise.race([work,deadline]);}
     catch (error) {throw error instanceof RequestError ? error : new RequestError();}
-    finally {clearTimeout(timer);}
+    finally {clearTimeout(timer);external?.removeEventListener('abort',cancel);}
   }
   function control(action, token, values = {}, timeout) {
     return request(CONTROL_URL,{
@@ -549,10 +553,11 @@
       '<label>Duration (seconds)<input type="number" name="boostSeconds" min="0" step="any" value="5" required></label>' +
       '<label>Boost multiplier (×)<input type="number" name="boostPower" min="0" step="any" value="1.5" required></label>' +
       '<label>Gravity (×)<input type="number" name="boostGravity" min="0" max="10" step="any" value="1" required></label>' +
+      '<label>Handling (×)<input type="number" name="boostHandling" min="0.1" max="3" step="any" value="1" required></label>' +
       '<label class="owner-boost-unlimited"><input name="boostUnlimited" type="checkbox">No time limit</label>' +
       '</div><ul aria-label="Online players"></ul><p role="status"></p>' +
       '<div class="owner-player-preview" hidden><div><h3></h3><button type="button">Close preview</button></div>' +
-      '<img alt="Shared PolyTrack game preview" hidden><p>Waiting for a shared preview…</p></div>' +
+      '<img alt="Shared PolyTrack game preview" hidden><p>Waiting for a game preview…</p></div>' +
       '<div class="owner-drive" hidden><div><h3></h3><button type="button">Disconnect</button></div>' +
       '<div class="owner-drive-keys" tabindex="0" aria-label="Shared driving keyboard controls">Use the arrow keys here to drive together.</div></div>';
     fields.history.before(section);
@@ -560,16 +565,27 @@
     const message = section.querySelector('[role=status]'), count = section.querySelector('.online-count');
     const secondsInput = section.querySelector('[name=boostSeconds]'), powerInput = section.querySelector('[name=boostPower]');
     const gravityInput = section.querySelector('[name=boostGravity]'), unlimitedInput = section.querySelector('[name=boostUnlimited]');
+    const handlingInput = section.querySelector('[name=boostHandling]');
     unlimitedInput.addEventListener('change', () => { secondsInput.disabled = unlimitedInput.checked; });
     const states = { online:'Online', racing:'Racing', boosted:'Boosted', queued:'Boost ready',
       clearing:'Clearing…', update:'Reload game for boosts' };
     const preview = section.querySelector('.owner-player-preview'), previewImage = preview.querySelector('img');
     const previewMessage = preview.querySelector('p');
-    let previewTicket = 0, previewTimer;
+    let previewTicket = 0, previewTimer, selection, previewPoll;
+    const canPreview = entry => entry.allowPreview === true || entry.preview === true;
+    function releasePreview(watch) {
+      if (!watch || !session || !verified) return;
+      void boostRequest({action:'preview-close',id:watch.id,viewer:watch.viewer}).catch(() => {});
+    }
+
 
     function closePreview() {
       previewTicket++;
       clearTimeout(previewTimer);
+      previewPoll?.abort();
+      previewPoll = null;
+      releasePreview(selection);
+      selection = null;
       preview.hidden = true;
       previewImage.hidden = true;
       previewImage.removeAttribute('src');
@@ -577,31 +593,44 @@
     function openPreview(entry) {
       closePreview();
       const current = previewTicket;
+      const watch = {id:entry.id,viewer:crypto.randomUUID()};
+      selection = watch;
       preview.hidden = false;
       preview.querySelector('h3').textContent = entry.name + ' · #' + entry.id.slice(0,4);
       previewMessage.hidden = false;
       preview.scrollIntoView({block:'nearest'});
+      let afterFrame = null;
+      let retryDelay = 0;
+      const controller = new AbortController();
+      previewPoll = controller;
       async function frame() {
         if (current !== previewTicket || section.hidden || document.hidden) return;
         try {
-          const result = await boostRequest({action:'preview-view', id:entry.id});
-          if (current !== previewTicket) return;
+          const result = await boostRequest({action:'preview-view', ...watch,afterFrame},9000,controller.signal);
+          if (current !== previewTicket) { releasePreview(watch); return; }
+          retryDelay = Object.hasOwn(result,'frame') ? 0 : 2000;
+          afterFrame = result.frame ?? null;
           const image = typeof result.image === 'string' && result.image.startsWith('data:image/jpeg;base64,') ? result.image : null;
           if (image) previewImage.src = image;
           else previewImage.removeAttribute('src');
           previewImage.hidden = !image;
           previewMessage.hidden = !!image;
         } catch {
+          retryDelay = 2000;
           if (current !== previewTicket) return;
           previewImage.hidden = true;
           previewImage.removeAttribute('src');
           previewMessage.hidden = false;
         }
-        if (current === previewTicket) previewTimer = setTimeout(() => void frame(), 2000);
+        if (current === previewTicket) previewTimer = setTimeout(() => void frame(), retryDelay);
       }
       void frame();
     }
-    preview.querySelector('button').addEventListener('click', closePreview);
+    preview.querySelector('button').addEventListener('click', () => {
+      closePreview();
+      stopDriving();
+    });
+    window.addEventListener('pagehide', closePreview);
 
     const drive = section.querySelector('.owner-drive'), driveKeys = drive.querySelector('.owner-drive-keys');
     const arrows = new Map([['ArrowUp',1],['ArrowRight',2],['ArrowDown',4],['ArrowLeft',8]]);
@@ -633,26 +662,35 @@
         }
       });
     }
-    async function driveWith(entry) {
+    async function selectPlayer(entry) {
       stopDriving();
+      if (canPreview(entry)) openPreview(entry); else closePreview();
+      if (entry.allowControl !== true) return;
       const current = driveTicket;
+      drive.querySelector('h3').textContent = 'Driving with ' + entry.name;
+      drive.hidden = false;
+      driveKeys.focus({preventScroll:canPreview(entry)});
       try {
         const result = await boostRequest({action:'control-start',id:entry.id});
-        if (current !== driveTicket || section.hidden || document.hidden) return;
         if (typeof result.key !== 'string' || !/^[a-f0-9-]{36}$/.test(result.key)) throw new RequestError();
-        controller = {id:entry.id,key:result.key,origin:session.boostOrigin,sequence:0};
-        drive.querySelector('h3').textContent = 'Driving with ' + entry.name;
-        drive.hidden = false;
-        if (entry.preview === true) openPreview(entry);
-        driveKeys.focus();
+        const lease = {id:entry.id,key:result.key,origin:session?.boostOrigin,sequence:0};
+        if (current !== driveTicket || section.hidden || document.hidden) {
+          if (lease.origin) void sendInput(lease,'control-end',0).catch(() => {});
+          return;
+        }
+        controller = lease;
+        sendKeys();
         driveTimer = setInterval(sendKeys,350);
       } catch {
-        if (current === driveTicket) message.textContent = 'Shared controls unavailable.';
+        if (current === driveTicket) {
+          stopDriving();
+          message.textContent = 'Shared controls unavailable.';
+        }
       }
     }
     function arrow(event, down) {
       const bit = arrows.get(event.key);
-      if (!controller || !bit) return;
+      if (drive.hidden || !bit) return;
       event.preventDefault();
       const next = down ? mask | bit : mask & ~bit;
       if (next !== mask) { mask = next; sendKeys(); }
@@ -665,9 +703,12 @@
     driveKeys.addEventListener('blur', releaseKeys);
     window.addEventListener('blur', releaseKeys);
     window.addEventListener('pagehide', stopDriving);
-    drive.querySelector('button').addEventListener('click', stopDriving);
+    drive.querySelector('button').addEventListener('click', () => {
+      stopDriving();
+      closePreview();
+    });
 
-    async function boostRequest(body) {
+    async function boostRequest(body,timeout,signal) {
       if (!session || !verified) throw new RequestError(401);
       if (session.expiresAt <= Date.now()/1000 + 60 || session.boostOrigin !== origins.polytrack) {
         if (!await checkOwner(session,epoch) || !verified) throw new RequestError(401);
@@ -675,17 +716,24 @@
       // Only the authenticated site-control response can select the destination.
       return request(session.boostOrigin + '/polytrack/boosts', {
         method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer ' + session.accessToken},
-        body:JSON.stringify(body)
-      });
+        body:JSON.stringify(body),signal
+      },timeout);
     }
 
-    function showPlayers(drivers) {
+    function showPlayers(drivers, announce = true) {
       if (!Array.isArray(drivers)) throw new RequestError();
       const players = drivers.filter(d => /^[0-9a-f-]{36}$/.test(d?.id) &&
         typeof d.name === 'string' && Object.hasOwn(states,d.state));
       players.sort((a,b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
       const rows = players.map(entry => {
-        const row = document.createElement('li'), info = document.createElement('span');
+        const row = document.createElement('li'), selectable = canPreview(entry) || entry.allowControl === true;
+        const info = document.createElement(selectable ? 'button' : 'span');
+        if (selectable) {
+          info.type = 'button';
+          info.className = 'owner-player-select';
+          info.setAttribute('aria-label','Select ' + entry.name + ' #' + entry.id.slice(0,4));
+          info.addEventListener('click',() => void selectPlayer(entry));
+        }
         const name = document.createElement('bdi'), detail = document.createElement('small');
         name.textContent = entry.name;
         detail.textContent = states[entry.state] + ' · #' + entry.id.slice(0,4);
@@ -702,8 +750,6 @@
           button.addEventListener('click', handle);
           actions.append(button);
         }
-        if (entry.preview === true) action('Preview', () => openPreview(entry));
-        if (entry.allowControl === true) action('Drive', () => void driveWith(entry));
         if (entry.state === 'online' || entry.state === 'racing') action('Boost', () => void run(entry, 'boost'));
         if (entry.state === 'boosted' || entry.state === 'queued') action('Clear', () => void run(entry, 'clear'));
         row.append(actions);
@@ -714,21 +760,53 @@
       const focused = list.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
       list.replaceChildren(...rows);
       if (focused) [...list.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === focused)?.focus({preventScroll:true});
-      message.textContent = rows.length ? '' : 'No players online.';
+      if (announce) message.textContent = rows.length ? '' : 'No players online.';
     }
-    let timer, ticket = 0, sending = false;
+    let rosterPoll, rosterTimer, rosterRevision;
+    function stopWatching() {
+      clearTimeout(rosterTimer);
+      rosterPoll?.abort();
+      rosterPoll = null;
+      rosterRevision = undefined;
+    }
+    function startWatching() {
+      if (rosterPoll || section.hidden || document.hidden) return;
+      const watcher = new AbortController();
+      rosterPoll = watcher;
+      async function step() {
+        if (watcher.signal.aborted) return;
+        let delay = 0;
+        try {
+          const result = await boostRequest({action:'watch-list',revision:rosterRevision},26000,watcher.signal);
+          if (watcher.signal.aborted) return;
+          if (typeof result.revision !== 'string') throw new RequestError();
+          if (result.revision !== rosterRevision && !sending) {
+            showPlayers(result.drivers,rosterRevision === undefined);
+            rosterRevision = result.revision;
+          } else if (sending) delay = 150;
+        } catch (error) {
+          if (watcher.signal.aborted) return;
+          if ([401,403].includes(error.status)) {forget();status(errorText(error));return;}
+          if (!sending) void run();
+          delay = 5000;
+        }
+        if (!watcher.signal.aborted) rosterTimer = setTimeout(() => void step(),delay);
+      }
+      void step();
+    }
+
+    let ticket = 0, sending = false;
 
     async function run(driver, action) {
       if (section.hidden || sending || document.hidden) return;
       const seconds = unlimitedInput.checked ? null : secondsInput.valueAsNumber;
-      const power = powerInput.valueAsNumber, gravity = gravityInput.valueAsNumber;
+      const power = powerInput.valueAsNumber, gravity = gravityInput.valueAsNumber, handling = handlingInput.valueAsNumber;
       if (action === 'boost') {
         secondsInput.setCustomValidity(seconds === 0 ? 'Enter a duration above zero.' : '');
         powerInput.setCustomValidity(power === 0 ? 'Enter a multiplier above zero.' : '');
-        if (!secondsInput.reportValidity() || !powerInput.reportValidity() || !gravityInput.reportValidity()) return;
+        if (!secondsInput.reportValidity() || !powerInput.reportValidity() || !gravityInput.reportValidity() || !handlingInput.reportValidity()) return;
       }
       const current = ++ticket;
-      clearTimeout(timer);
       refresh.disabled = true;
       if (driver) {
         sending = true;
@@ -736,7 +814,7 @@
         message.textContent = 'Sending…';
       }
       try {
-        const body = driver ? {action, id:driver.id, ...(action === 'boost' ? {seconds,power,gravity} : {})} : {action:'list'};
+        const body = driver ? {action, id:driver.id, ...(action === 'boost' ? {seconds,power,gravity,handling} : {})} : {action:'list'};
         const result = await boostRequest(body);
         if (current !== ticket) return;
         if (driver) {
@@ -774,22 +852,26 @@
         if (current === ticket) {
           sending = false; refresh.disabled = false;
           for (const button of list.querySelectorAll('button')) button.disabled = false;
-          timer = setTimeout(() => void run(), driver ? 2000 : 5000);
+          // The roster subscription replaces periodic refreshes.
         }
       }
     }
     refresh.addEventListener('click', () => void run());
+    window.addEventListener('pagehide',stopWatching);
+    window.addEventListener('pageshow',event => { if (event.persisted) startWatching(); });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { closePreview(); stopDriving(); } else void run();
+      if (document.hidden) {closePreview();stopDriving();stopWatching();}
+      else startWatching();
     });
     return enabled => {
       if (enabled === !section.hidden) return;
       section.hidden = !enabled;
       closePreview();
       stopDriving();
-      ++ticket; clearTimeout(timer); sending = false; refresh.disabled = false;
+      stopWatching();
+      ++ticket; sending = false; refresh.disabled = false;
       list.replaceChildren(); message.textContent = ''; count.textContent = '';
-      if (enabled) void run();
+      if (enabled) startWatching();
     };
   }
 
