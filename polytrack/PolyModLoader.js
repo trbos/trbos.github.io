@@ -1520,7 +1520,7 @@ class PolyModLoaderImpl {
         const mixins = __classPrivateFieldGet(this, _PolyModLoaderImpl_physicsMixins, "f");
         let originalPhysicsString;
         let req = new XMLHttpRequest();
-        req.open("GET", "lib/polytrack_physics.js?v=controls-2", false);
+        req.open("GET", "lib/polytrack_physics.js?v=gravity-1", false);
         req.send();
         originalPhysicsString = req.responseText;
         for (let mixin of mixins) {
@@ -1617,7 +1617,7 @@ class PolyModLoaderImpl {
     getPhysicsWasmURL() {
         const req = new XMLHttpRequest();
         req.overrideMimeType("text/plain; charset=x-user-defined");
-        req.open("GET", "polytrack_physics.wasm?v=controls-2", false);
+        req.open("GET", "polytrack_physics.wasm?v=gravity-1", false);
         req.send();
         if (!req.response)
             return "polytrack_physics.wasm";
@@ -1633,7 +1633,7 @@ class PolyModLoaderImpl {
         const mixins = __classPrivateFieldGet(this, _PolyModLoaderImpl_simWorkerMixins, "f");
         let originalSimString;
         let req = new XMLHttpRequest();
-        req.open("GET", "simulation_worker.bundle.js?v=controls-2", false);
+        req.open("GET", "simulation_worker.bundle.js?v=gravity-1", false);
         req.send();
         originalSimString = req.responseText;
         for (let mixin of mixins) {

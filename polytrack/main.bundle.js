@@ -34,7 +34,7 @@ function polytrackHandleModStartupError(error, phase = "load") {
 }
 
 function polytrackWorkerUrl(source) {
-  return source.startsWith("blob:") ? source : source + "?v=controls-2";
+  return source.startsWith("blob:") ? source : source + "?v=gravity-1";
 }
 
 
@@ -52,7 +52,7 @@ window.polytrackSetModsEnabled = polytrackSetModsEnabled;
 window.polyModLoader = null;
 
 const polytrackModLoaderPromise = polytrackAreModsEnabled()
-  ? import("./PolyModLoader.js?v=controls-2")
+  ? import("./PolyModLoader.js?v=gravity-1")
       .then(async ({ ActivePolyModLoader }) => {
         ActivePolyModLoader.initStorage(localStorage);
         console.log(window.pmlversion);

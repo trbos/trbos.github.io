@@ -30,7 +30,9 @@ with tempfile.TemporaryDirectory() as folder:
       local.tee 7
       f32.const"""
     # The dynamics world stores its Y gravity at offset 252. Add the
-    # difference to the car before integration, including in midair.
+    # difference to the car before integration, including in midair. Use f64
+    # for the multiplier and bound vertical velocity before giving it to the
+    # f32 collision solver so even huge inputs keep the simulation finite.
     injection = step.replace("      local.get 8", """      global.get 1
       f32.const 1
       f32.ne
@@ -45,23 +47,30 @@ with tempfile.TemporaryDirectory() as folder:
         call $trbosAccelerate
       end
       global.get 2
-      f32.const 1
-      f32.ne
+      f64.const 1
+      f64.ne
       if
         local.get 14
         local.get 14
         f32.load offset=316
+        f64.promote_f32
         local.get 8
         i32.load offset=24
         i32.load offset=4
         f32.load offset=252
+        f64.promote_f32
+        f64.const 0.001
+        f64.mul
         global.get 2
-        f32.const 1
-        f32.sub
-        f32.mul
-        f32.const 0.001
-        f32.mul
-        f32.add
+        f64.const 1
+        f64.sub
+        f64.mul
+        f64.add
+        f64.const -1000
+        f64.max
+        f64.const 1000
+        f64.min
+        f32.demote_f64
         f32.store offset=316
       end
       local.get 8""", 1)
@@ -165,7 +174,7 @@ with tempfile.TemporaryDirectory() as folder:
     text = text[:table] + helper + text[table:]
     first_export = text.index('  (export "j"')
     text = text[:first_export] + '''  (global (;1;) (mut f32) (f32.const 1))
-  (global (;2;) (mut f32) (f32.const 1))
+  (global (;2;) (mut f64) (f64.const 1))
   (global (;3;) (mut f32) (f32.const 1))
   (global (;4;) (mut f32) (f32.const 1))
   (export "trbosEnginePower" (global 1))

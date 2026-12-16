@@ -552,7 +552,7 @@
       '<p>Boosted runs count on the multiplayer leaderboard.</p><div class="owner-boost-settings">' +
       '<label>Duration (seconds)<input type="number" name="boostSeconds" min="0" step="any" value="5" required></label>' +
       '<label>Boost multiplier (×)<input type="number" name="boostPower" min="0" step="any" value="1.5" required></label>' +
-      '<label>Gravity (×)<input type="number" name="boostGravity" min="0" max="10" step="any" value="1" required></label>' +
+      '<label>Gravity (×)<input type="number" name="boostGravity" step="any" value="1" required></label>' +
       '<label>Handling (×)<input type="number" name="boostHandling" min="0.1" max="3" step="any" value="1" required></label>' +
       '<label class="owner-boost-unlimited"><input name="boostUnlimited" type="checkbox">No time limit</label>' +
       '</div><ul aria-label="Online players"></ul><p role="status"></p>' +
