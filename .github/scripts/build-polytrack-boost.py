@@ -37,8 +37,8 @@ with tempfile.TemporaryDirectory() as folder:
       f32.const 1
       f32.ne
       global.get 3
-      f32.const 1
-      f32.gt
+      f64.const 1
+      f64.gt
       i32.or
       if
         local.get 14
@@ -82,17 +82,19 @@ with tempfile.TemporaryDirectory() as folder:
         f32.mul
 """
     assert update and update[0].count(step) == 1 and update[0].count(drive_force) == 1
-    # Scale front-wheel steering's speed-dependent curve. The upper limit
-    # keeps the steering angle below 40 degrees at low speed.
+    # Scale the front-wheel steering curve in f64 so large multipliers
+    # remain finite. Bound only the resulting wheel angle.
     steering_curve = """      f32.const 0x1.8cccccp+0 (;=1.55;)
       call 93
       f32.div
 """
     assert update[0].count(steering_curve) == 1
-    steering = steering_curve + """      global.get 3
-      f32.mul
-      f32.const 0.69
-      f32.min
+    steering = steering_curve + """      f64.promote_f32
+      global.get 3
+      f64.mul
+      f64.const 0.69
+      f64.min
+      f32.demote_f64
 """
     patched = update[0].replace(step, injection).replace(drive_force, scaled_force).replace(steering_curve, steering)
     text = text[:update.start()] + patched + text[update.end():]
@@ -150,8 +152,10 @@ with tempfile.TemporaryDirectory() as folder:
               (f32.mul (local.get $velocityZ) (local.get $forwardZ))))
             ;; Reduce the component perpendicular to the car when grounded.
             ;; Keep existing forward momentum and vertical velocity.
-            (local.set $grip (f32.mul (f32.max (f32.const 0)
-              (f32.sub (global.get 3) (f32.const 1))) (f32.const 0.003)))
+            ;; A fraction above 1 would reverse sideways motion instead of damping it.
+            (local.set $grip (f32.demote_f64 (f64.min (f64.const 1)
+              (f64.mul (f64.max (f64.const 0)
+                (f64.sub (global.get 3) (f64.const 1))) (f64.const 0.003)))))
             (local.set $velocityX (f32.sub (local.get $velocityX)
               (f32.mul (local.get $grip) (f32.sub (local.get $velocityX) (f32.mul (local.get $forwardX) (local.get $speed))))))
             (local.set $velocityZ (f32.sub (local.get $velocityZ)
@@ -175,7 +179,7 @@ with tempfile.TemporaryDirectory() as folder:
     first_export = text.index('  (export "j"')
     text = text[:first_export] + '''  (global (;1;) (mut f32) (f32.const 1))
   (global (;2;) (mut f64) (f64.const 1))
-  (global (;3;) (mut f32) (f32.const 1))
+  (global (;3;) (mut f64) (f64.const 1))
   (global (;4;) (mut f32) (f32.const 1))
   (export "trbosEnginePower" (global 1))
   (export "trbosGravity" (global 2))

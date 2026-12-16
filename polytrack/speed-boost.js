@@ -50,7 +50,7 @@
     let delay = 0;
     try {
       const response = await post({action:'presence', sequence:++sequence, state:lastState,
-        name:driverName(), boostProtocol:3, receipt, allowControl, controlTag,
+        name:driverName(), boostProtocol:4, receipt, allowControl, controlTag,
         previewProtocol:1, allowPreview:canPreview(), previewTag}, {signal:controller.signal});
       if (!response.ok) throw Error();
       const result = await response.json();
@@ -72,7 +72,7 @@
           Number.isFinite(result.power) && result.power > 0 &&
           Number.isFinite(result.gravity)) {
         const handling = result.handling ?? 1;
-        if (!Number.isFinite(handling) || handling < 0.1 || handling > 3) return;
+        if (!Number.isFinite(handling) || handling < 0) return;
         receipt = result.boost;
         effect = {power:result.power, gravity:result.gravity, handling, seconds:result.seconds, receipt};
         update();
