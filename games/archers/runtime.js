@@ -29,7 +29,7 @@
   const fail=e=>{if(stopped||state.phase==='error')return;scan=null;clearInterval(renderTimer);state.errors.push(String(e?.message||e));state.phase='error';document.getElementById('status').textContent='Unable to load game.';notify('error');};
   canvas.addEventListener('webglcontextlost',()=>fail('Game graphics context was lost. Tap Retry.'));
   const blob=(b,type)=>{const u=URL.createObjectURL(new Blob([b],{type}));urls.push(u);return u;};
-  async function decode(b,type){const h=new Uint8Array(b,0,Math.min(2,b.byteLength));if(h[0]===31&&h[1]===139)b=await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();return blob(b,type);}
+  async function decode(b,type){const h=new Uint8Array(b,0,Math.min(2,b.byteLength));if(h[0]===31&&h[1]===139)b=await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();if(type==='application/wasm')b=await ArchersBridge.prepare(b);return blob(b,type);}
   const ownScripts=new Set([script.src,...Array.from(document.scripts,s=>s.src)]);
   addEventListener('error',event=>{
     const source=String(event.filename||'');

@@ -2,7 +2,7 @@
   "version": 1,
   "id": "archers",
   "title": "Ragdoll Archers",
-  "runtimeHtml": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>Ragdoll Archers</title><link rel=\"stylesheet\" href=\"runtime.css\"><script src=\"local-sdk.js?v=2\"></script><script defer src=\"runtime.js?v=crazygames-saves-3\" data-config='{\"id\":\"archers\",\"native\":{\"companyName\":\"Ericetto\",\"productName\":\"Ragdoll Archers\",\"productVersion\":\"0.1\"}}'></script></head><body><canvas id=\"game\" tabindex=\"0\" aria-label=\"Archers\"></canvas><p id=\"status\" role=\"status\">Loading…</p></body></html>",
+  "runtimeHtml": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>Ragdoll Archers</title><link rel=\"stylesheet\" href=\"runtime.css\"><script src=\"local-sdk.js?v=2\"></script><script src=\"build42.js?v=1\"></script><script defer src=\"touch.js?v=1\"></script><script defer src=\"runtime.js?v=touch-1\" data-config='{\"id\":\"archers\",\"native\":{\"companyName\":\"Ericetto\",\"productName\":\"Ragdoll Archers\",\"productVersion\":\"0.1\"}}'></script></head><body><canvas id=\"game\" tabindex=\"0\" aria-label=\"Archers\"></canvas><p id=\"status\" role=\"status\">Loading…</p></body></html>",
   "assets": {
     "loader": {
       "path": "Build/crazygames-42.loader.js",
@@ -11,8 +11,8 @@
     },
     "framework": {
       "path": "Build/crazygames-42.framework.js",
-      "bytes": 355100,
-      "sha256": "7ca27fe3412eb0518165b6215c23d9265c2d1355aea48bf08800360bb882e9a4"
+      "bytes": 354805,
+      "sha256": "c61b84ccc3c66f5ccd12e835bd73fe663c5ccf3af93e76e73f040959c0bb390d"
     },
     "data": {
       "path": "Build/crazygames-42.data.gz",
