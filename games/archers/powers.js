@@ -498,11 +498,14 @@
 
   // Use the renderer type already loaded by the native game.
   function sprites(actor,component) {
+    return objectSprites(actor,engine.asm.gameObject(component,0));
+  }
+  function objectSprites(actor,object) {
     const {asm} = engine;
     const head = word(word(actor,16),16);
     const first = word(word(head,56),16);
     if (!first) return [];
-    return list(asm.components(asm.gameObject(component,0),asm.typeOf(first,0),1,1,1,0,0,0));
+    return list(asm.components(object,asm.typeOf(first,0),1,1,1,0,0,0));
   }
   function tintArrow(actor,arrow) {
     if (styles.has(arrow)) return;
@@ -625,6 +628,10 @@
     const indices=asm.spriteTriangles(sprite,0);
     if (!vertices || !indices) return null;
     const transform=asm.transform(renderer,0);
+    const layer=asm.layerValue(asm.sortingLayer(renderer,0),0);
+    const order=asm.sortingOrder(renderer,0);
+    asm.position(out,transform,0);
+    const z=f[out/4+2];
     const count=word(vertices,12);
     const points=Array.from({length:count},(_,index)=>{
       const offset=(vertices+16+index*8)/4;
@@ -634,7 +641,7 @@
       return [f[out/4],canvas.height-f[out/4+1]];
     });
     const triangles=HEAPU16.slice((indices+16)/2,(indices+16)/2+word(indices,12));
-    return {points,triangles};
+    return {points,triangles,layer,order,z};
   }
 
   function melt(victim,out) {
@@ -649,13 +656,66 @@
         const bow=word(victim,28);
         const helmet=word(victim,68);
         const arrow=byte(victim,93) && word(bow,40);
-        const gear=[victim,bow,helmet,arrow].filter(part=>part && word(part,8));
-        const renderers=new Set(gear.flatMap(part=>sprites(victim,part)));
-        const meshes=Array.from(renderers,sprite=>sprite && spriteMesh(sprite,camera,out)).filter(Boolean);
-        const string=word(bow,16);
+        const root=asm.transform(victim,0);
+        const renderers=new Set(sprites(victim,victim));
+        const groupByRenderer=new Map();
+        const gear=[];
+        const bodyRenderers=new Set(parts.flatMap(part=>list(word(part,56))));
+        function group(kind,anchor,items) {
+          const members=items.filter(renderer=>renderer && !groupByRenderer.has(renderer));
+          const id=gear.length+1;
+          gear.push({kind,anchor});
+          for (const renderer of members) {
+            renderers.add(renderer);
+            groupByRenderer.set(renderer,id);
+          }
+          return id;
+        }
+        if (arrow && word(arrow,8)) {
+          group('weapon',project(word(victim,20),camera,out),sprites(victim,arrow));
+        }
+        let bowGroup=0;
+        if (bow && word(bow,8)) {
+          const holder=word(victim,24);
+          const transform=asm.transform(bow,0);
+          const belongs=asm.isChildOf(transform,root,0);
+          const held=belongs && holder && word(holder,8) && asm.behaviourEnabled(holder,0) &&
+            word(holder,20)===word(bow,20);
+          if (belongs) {
+            const grip=asm.getParent(transform,0);
+            bowGroup=group('weapon',held ? project(grip,camera,out) : null,sprites(victim,bow));
+          }
+        }
+        if (helmet && word(helmet,8)) {
+          const helmetTransform=asm.transform(helmet,0);
+          const headTransform=asm.transform(parts[0],0);
+          const joint=word(helmet,28);
+          const strapped=joint && word(joint,8) && asm.behaviourEnabled(joint,0) &&
+            asm.connectedBody(joint,0)===word(parts[0],36);
+          const mounted=asm.isChildOf(helmetTransform,headTransform,0);
+          if (mounted || strapped || asm.isChildOf(helmetTransform,root,0)) {
+            group('armor',mounted || strapped ? head : null,sprites(victim,helmet));
+          }
+        }
+        const shoulder=players.has(victim) && word(victim,96);
+        if (shoulder && word(shoulder,8) && asm.activeInHierarchy(shoulder,0)) {
+          group('armor',project(parts[11],camera,out),objectSprites(victim,shoulder));
+        }
+        for (const part of parts) {
+          if (!part || !word(part,8) || !byte(part,32) || !asm.isChildOf(asm.transform(part,0),root,0)) continue;
+          const armor=sprites(victim,part).filter(renderer=>!bodyRenderers.has(renderer));
+          if (armor.length) group('armor',byte(part,104) ? null : project(part,camera,out),armor);
+        }
+        const meshes=[];
+        for (const renderer of renderers) {
+          if (!renderer) continue;
+          const mesh=spriteMesh(renderer,camera,out);
+          if (mesh) meshes.push({...mesh,group:groupByRenderer.get(renderer) || 0});
+        }
+        const string=bowGroup && word(bow,16);
         const line=[20,24,28].map(offset=>project(word(string,offset),camera,out)).filter(Boolean);
         const view=effectView(camera,out);
-        cut=window.meltArcher({head,pelvis,meshes,line,view});
+        cut=window.meltArcher({head,pelvis,meshes,gear,line,bowGroup,view});
         for (const sprite of renderers) {
           if (sprite && word(sprite,8)) asm.rendererEnabled(sprite,0,0);
         }

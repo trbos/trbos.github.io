@@ -6,7 +6,11 @@
   const blood=['#80221d','#a82a23','#ca3b2d'];
   const bloodCount=320;
   const cuts=new Set();
-  const blasts=[];
+  const blasts=[], looseGear=[];
+  const materials={
+    armor:{rebound:.23,damping:.76,spin:2.1,inverseInertia:.85},
+    weapon:{rebound:.68,damping:.93,spin:5.4,inverseInertia:2.5}
+  };
   let particles=[];
   let layer, context, lastFrame;
 
@@ -17,7 +21,22 @@
     return canvas;
   }
 
-  function goldImprint({meshes,line,view}) {
+  function drawMesh(paint,{points,triangles}) {
+    paint.beginPath();
+    for (let i=0;i<triangles.length;i+=3) {
+      paint.moveTo(...points[triangles[i]]);
+      paint.lineTo(...points[triangles[i+1]]);
+      paint.lineTo(...points[triangles[i+2]]);
+      paint.closePath();
+    }
+    paint.fill();
+  }
+
+  function ownerColor(id) {
+    return `rgb(${(id%8)*32+16},${Math.floor(id/8)*32+16},0)`;
+  }
+
+  function goldImprint({meshes,gear=[],line,bowGroup,view}) {
     const points=meshes.flatMap(mesh=>mesh.points).concat(line);
     if (!points.length) return null;
     const left=Math.max(0,Math.floor(Math.min(...points.map(p=>p[0])))-2);
@@ -25,25 +44,22 @@
     const right=Math.min(game.width,Math.ceil(Math.max(...points.map(p=>p[0])))+2);
     const bottom=Math.min(game.height,Math.ceil(Math.max(...points.map(p=>p[1])))+2);
     if (right<=left || bottom<=top) return null;
-    const image=makeCanvas(right-left,bottom-top);
+    const width=right-left,height=bottom-top;
+    const image=makeCanvas(width,height);
     const paint=image.getContext('2d',{willReadFrequently:true});
-    paint.drawImage(game,left,top,image.width,image.height,0,0,image.width,image.height);
-    const frame=paint.getImageData(0,0,image.width,image.height).data;
-    paint.clearRect(0,0,image.width,image.height);
+    paint.drawImage(game,left,top,width,height,0,0,width,height);
+    const frame=paint.getImageData(0,0,width,height).data;
+    paint.clearRect(0,0,width,height);
     paint.translate(-left,-top);
-    paint.fillStyle=molten[0];
-    for (const {points,triangles} of meshes) {
-      paint.beginPath();
-      for (let i=0;i<triangles.length;i+=3) {
-        paint.moveTo(...points[triangles[i]]);
-        paint.lineTo(...points[triangles[i+1]]);
-        paint.lineTo(...points[triangles[i+2]]);
-        paint.closePath();
-      }
-      paint.fill();
+    // Assign visible pixels to the foremost native sprite so overlapping
+    // equipment keeps its own material instead of inheriting the gold tint.
+    meshes.sort((a,b)=>(a.layer-b.layer)||(a.order-b.order)||(b.z-a.z));
+    for (const mesh of meshes) {
+      paint.fillStyle=ownerColor(mesh.group || 0);
+      drawMesh(paint,mesh);
     }
-    if (line.length>1) {
-      paint.strokeStyle=molten[0];
+    if (line.length>1 && bowGroup) {
+      paint.strokeStyle=ownerColor(bowGroup);
       paint.lineWidth=Math.max(1,view.scaleX*.028);
       paint.beginPath();
       paint.moveTo(...line[0]);
@@ -51,18 +67,26 @@
       paint.stroke();
     }
 
-    const mask=paint.getImageData(0,0,image.width,image.height);
+    const mask=paint.getImageData(0,0,width,height);
     const pixels=mask.data;
-    const original=makeCanvas(image.width,image.height);
-    const originalPaint=original.getContext('2d');
-    const originalMask=originalPaint.createImageData(image.width,image.height);
-    const uncut=originalMask.data;
+    function surface() {
+      const canvas=makeCanvas(width,height);
+      const painter=canvas.getContext('2d');
+      return {canvas,painter,colors:painter.createImageData(width,height)};
+    }
+    const original=surface();
+    const body=surface();
+    body.painter.save();
+    body.painter.translate(-left,-top);
+    body.painter.fillStyle=molten[0];
+    for (const mesh of meshes) if (!mesh.group) drawMesh(body.painter,mesh);
+    body.painter.restore();
+    const underneath=body.painter.getImageData(0,0,width,height).data;
+    const gearSurfaces=gear.map(info=>({...info,...surface()}));
     let colored=0;
     for (let i=0;i<pixels.length;i+=4) {
       if (pixels[i+3] && frame[i+3] && Math.max(frame[i],frame[i+1],frame[i+2])>72) colored++;
     }
-    // The native meshes give the silhouette. The framebuffer preserves
-    // details in equipped gear and trims empty mesh pixels.
     const captured=colored>10;
     for (let i=0;i<pixels.length;i+=4) {
       if (!pixels[i+3]) continue;
@@ -71,62 +95,97 @@
         pixels[i+3]=0;
         continue;
       }
-      uncut[i]=captured ? r : 224;
-      uncut[i+1]=captured ? g : 224;
-      uncut[i+2]=captured ? b : 224;
-      uncut[i+3]=pixels[i+3];
-      if (captured) {
-        const light=.54+(r*.3+g*.6+b*.1)/470;
-        pixels[i]=Math.min(255,254*light);
-        pixels[i+1]=196*light;
-        pixels[i+2]=62*light;
+      const id=Math.floor(pixels[i]/32)+8*Math.floor(pixels[i+1]/32);
+      const item=gearSurfaces[id-1];
+      const color=captured ? [r,g,b,pixels[i+3]] : [224,224,224,pixels[i+3]];
+      original.colors.data.set(color,i);
+      if (item) {
+        item.colors.data.set(color,i);
+        pixels.set(color,i);
+        if (underneath[i+3]) body.colors.data.set(underneath.subarray(i,i+4),i);
+      } else {
+        const light=captured ? .54+(r*.3+g*.6+b*.1)/470 : 1;
+        const gold=[Math.min(255,254*light),196*light,62*light,pixels[i+3]];
+        pixels.set(gold,i);
+        body.colors.data.set(gold,i);
       }
     }
-    originalPaint.putImageData(originalMask,0,0);
     paint.putImageData(mask,0,0);
-    return {image,original,left,top,pixels};
+    for (const item of [original,body,...gearSurfaces]) item.painter.putImageData(item.colors,0,0);
+    return {image,original:original.canvas,body:body.canvas,left,top,bodyPixels:body.colors.data,
+      gear:gearSurfaces.map(({kind,anchor,canvas,colors})=>({kind,anchor,image:canvas,pixels:colors.data}))};
   }
 
-  function sampleHalves(cut,pixels) {
+  function pointsBySide(cut,pixels,carryColor) {
     const {width,height}=cut.image;
-    const left=[],right=[];
+    const points=[[],[]];
     for (let y=0;y<height;y++) {
       const seam=cut.cutTop+(cut.cutBottom-cut.cutTop)*y/height;
       for (let x=0;x<width;x++) {
         const i=(y*width+x)*4;
         if (pixels[i+3]<100) continue;
-        const half=x<seam ? left : right;
-        half.push({x,y,color:`rgb(${pixels[i]},${pixels[i+1]},${pixels[i+2]})`});
+        const point={x,y};
+        if (carryColor) point.color=`rgb(${pixels[i]},${pixels[i+1]},${pixels[i+2]})`;
+        points[x<seam ? 0 : 1].push(point);
       }
     }
-    return [left,right].flatMap((points,index)=>{
+    return points;
+  }
+
+  function buildHalf(cut,points,side) {
+    const {width,height}=cut.image;
+    const {scaleX,scaleY}=cut.view;
+    const gap=side*splitGap(cut,1);
+    let totalX=0,totalY=0;
+    const upper=[],lower=[];
+    for (const point of points) {
+      point.x=(point.x+gap*(1-point.y/height))/scaleX;
+      point.y=-point.y/scaleY;
+      totalX+=point.x;
+      totalY+=point.y;
+      const column=Math.floor((point.x*scaleX+Math.abs(gap))/Math.max(1,width/8));
+      upper[column]??=point;
+      lower[column]=point;
+    }
+    const centerX=totalX/points.length,centerY=totalY/points.length;
+    const local=point=>[point.x-centerX,point.y-centerY];
+    const contacts=[...upper.filter(Boolean),...lower.filter(Boolean)].map(local);
+    return {
+      side,centerX,centerY,contacts,
+      x:cut.x+centerX,y:cut.y+centerY,vx:side*2.65,vy:1.05,
+      angle:0,spin:-side*2.8,inverseInertia:1.9
+    };
+  }
+
+  function preparePieces(cut,bodyPixels,gear) {
+    cut.halves=pointsBySide(cut,bodyPixels,true).flatMap((points,index)=>{
       if (!points.length) return [];
-      const side=index===0 ? -1 : 1;
-      const {scaleX,scaleY}=cut.view;
-      const gap=side*splitGap(cut,1);
-      let totalX=0,totalY=0;
-      const upper=[],lower=[];
-      for (const point of points) {
-        point.x=(point.x+gap*(1-point.y/height))/scaleX;
-        point.y=-point.y/scaleY;
-        totalX+=point.x;
-        totalY+=point.y;
-        const column=Math.floor((point.x*scaleX+Math.abs(gap))/Math.max(1,width/8));
-        upper[column]??=point;
-        lower[column]=point;
-      }
-      const centerX=totalX/points.length,centerY=totalY/points.length;
-      const local=point=>[point.x-centerX,point.y-centerY];
-      const contacts=[...upper.filter(Boolean),...lower.filter(Boolean)].map(local);
-      const samples=Array.from({length:248},()=>{
+      const half=buildHalf(cut,points,index===0 ? -1 : 1);
+      half.samples=Array.from({length:248},()=>{
         const point=points[Math.floor(Math.random()*points.length)];
-        return {offset:local(point),color:point.color};
+        return {offset:[point.x-half.centerX,point.y-half.centerY],color:point.color};
       });
-      return [{
-        side,centerX,centerY,contacts,samples,
-        x:cut.x+centerX,y:cut.y+centerY,vx:side*2.65,vy:1.05,
-        angle:0,spin:-side*2.8,inverseInertia:1.9
-      }];
+      return [half];
+    });
+    cut.gearPieces=gear.flatMap(({kind,anchor,image,pixels})=>{
+      let heldSide=0;
+      if (anchor) {
+        const y=Math.max(0,Math.min(1,(anchor[1]-cut.top)/cut.image.height));
+        const seam=cut.left+cut.cutTop+(cut.cutBottom-cut.cutTop)*y;
+        heldSide=anchor[0]<seam ? -1 : 1;
+      }
+      return pointsBySide(cut,pixels,false).flatMap((points,index)=>{
+        if (!points.length) return [];
+        const side=index===0 ? -1 : 1;
+        const item=buildHalf(cut,points,side);
+        const material=materials[kind];
+        const held=side===heldSide && cut.halves.find(half=>half.side===side);
+        return [{
+          ...item,...material,image,kind,held,spin:-side*material.spin,
+          vx:side*(kind==='armor' ? 1.4 : 3.4),
+          vy:kind==='armor' ? .45 : 1.85
+        }];
+      });
     });
   }
 
@@ -159,11 +218,13 @@
       const arm=lever[0]*ny-lever[1]*nx;
       const inertia=body.inverseInertia;
       const closing=Math.min(0,vx*nx+vy*ny+spin*arm);
-      const impulse=-1.42*closing/(1+arm*arm*inertia);
+      const rebound=body.rebound ?? .42;
+      const drag=body.damping ?? .9;
+      const impulse=-(1+rebound)*closing/(1+arm*arm*inertia);
       body.x+=nx*.018;
       body.y+=ny*.018;
-      body.vx=(vx+impulse*nx)*.9;
-      body.vy=(vy+impulse*ny)*.9;
+      body.vx=(vx+impulse*nx)*drag;
+      body.vy=(vy+impulse*ny)*drag;
       body.spin=(spin+impulse*arm*inertia)*.88;
     }
   }
@@ -220,18 +281,33 @@
       emit(x,burstY,Math.cos(angle)*speed,Math.sin(angle)*speed,radius,molten[i%molten.length]);
     }
     splatterHalves(cut);
+    for (const item of cut.gearPieces) {
+      if (item.held) {
+        const half=item.held;
+        const [offsetX,offsetY]=rotate(item.centerX-half.centerX,item.centerY-half.centerY,half.angle);
+        item.x=half.x+offsetX;
+        item.y=half.y+offsetY;
+        item.angle=half.angle;
+        item.vx+=half.vx-half.spin*offsetY;
+        item.vy+=half.vy+half.spin*offsetX;
+        item.held=null;
+      }
+      looseGear.push({cut,item});
+    }
   }
 
-  function fadeToGold(cut,depth) {
+  function fadeToGold(cut) {
     const {width,height}=cut.image;
     const {tint,blend}=cut;
-    // The gold trails the blade, with the last tint completing at the feet.
-    const span=height*.28*Math.min(1,(1-cut.progress)/.18);
+    // A narrow circular front grows out of the head impact as the blade descends.
+    const radius=cut.spreadRadius*cut.progress;
+    const edge=Math.max(1,height*.045);
+    const inner=Math.max(0,radius-edge);
     tint.clearRect(0,0,width,height);
     tint.drawImage(cut.image,0,0);
-    const fade=tint.createLinearGradient(0,depth-span,0,depth);
+    const [x,y]=cut.origin;
+    const fade=tint.createRadialGradient(x,y,inner,x,y,Math.max(.01,radius));
     fade.addColorStop(0,'#000');
-    fade.addColorStop(.45,'#000a');
     fade.addColorStop(1,'#0000');
     tint.globalCompositeOperation='destination-in';
     tint.fillStyle=fade;
@@ -263,28 +339,31 @@
     context.drawImage(image,0,0);
   }
 
+  function drawSolid(cut,solid,image,view,screenX,screenY) {
+    context.save();
+    context.translate(screenX(solid.x),screenY(solid.y));
+    context.scale(view.scaleX,view.scaleY);
+    context.rotate(-solid.angle);
+    context.scale(1/cut.view.scaleX,1/cut.view.scaleY);
+    context.translate(-solid.centerX*cut.view.scaleX,solid.centerY*cut.view.scaleY);
+    drawHalf(cut,solid.side,cut.image.height,image);
+    context.restore();
+  }
+
   function drawCut(cut,view,screenX,screenY) {
     const {width,height}=cut.image;
     const depth=height*cut.progress;
     if (cut.progress===1) {
-      for (const half of cut.halves) {
-        context.save();
-        context.translate(screenX(half.x),screenY(half.y));
-        context.scale(view.scaleX,view.scaleY);
-        context.rotate(-half.angle);
-        context.scale(1/cut.view.scaleX,1/cut.view.scaleY);
-        context.translate(-half.centerX*cut.view.scaleX,half.centerY*cut.view.scaleY);
-        drawHalf(cut,half.side,height,cut.image);
-        context.restore();
-      }
+      for (const half of cut.halves) drawSolid(cut,half,cut.body,view,screenX,screenY);
+      for (const item of cut.gearPieces) drawSolid(cut,item.held || item,item.image,view,screenX,screenY);
       return;
     }
     context.save();
     context.translate(screenX(cut.x),screenY(cut.y));
     context.scale(view.scaleX/cut.view.scaleX,view.scaleY/cut.view.scaleY);
-    context.drawImage(cut.original,0,depth,width,height-depth,0,depth,width,height-depth);
+    const splitImage=depth>0 ? fadeToGold(cut) : cut.original;
+    context.drawImage(splitImage,0,depth,width,height-depth,0,depth,width,height-depth);
     if (depth>0) {
-      const splitImage=fadeToGold(cut,depth);
       for (const {side} of cut.halves) {
         context.save();
         drawHalf(cut,side,depth,splitImage);
@@ -351,7 +430,7 @@
 
   window.clearGoldMelts=()=>{
     cuts.clear();
-    blasts.length=particles.length=0;
+    looseGear.length=blasts.length=particles.length=0;
     removeLayer();
   };
   window.goldEffectsActive=()=>Boolean(layer);
@@ -364,6 +443,12 @@
     const screenY=y=>layer.height-view.y-y*view.scaleY;
     context.clearRect(0,0,layer.width,layer.height);
     for (const cut of cuts) drawCut(cut,view,screenX,screenY);
+    for (let i=looseGear.length-1;i>=0;i--) {
+      const {cut,item}=looseGear[i];
+      if (dt>0) moveSolid(item,dt,cast);
+      if (screenY(item.y)>layer.height+cut.image.height) looseGear.splice(i,1);
+      else drawSolid(cut,item,item.image,view,screenX,screenY);
+    }
     particles=particles.filter(particle=>{
       if (dt>0) moveParticle(particle,dt,cast);
       const y=screenY(particle.y);
@@ -376,25 +461,27 @@
       return true;
     });
     drawBlasts(dt,view,screenX,screenY);
-    if (!cuts.size && !particles.length && !blasts.length) removeLayer();
+    if (!cuts.size && !looseGear.length && !particles.length && !blasts.length) removeLayer();
   };
 
   window.meltArcher=shot=>{
     const capture=goldImprint(shot);
     if (!capture) return;
-    const {pixels,...imprint}=capture;
+    const {bodyPixels,gear,...imprint}=capture;
     const {head,pelvis,view}=shot;
     const {left,top,image}=imprint;
     const slope=(pelvis[0]-head[0])/Math.max(10,pelvis[1]-head[1]);
     const cutAt=y=>Math.max(image.width*.22,Math.min(image.width*.78,head[0]-left+(top+y-head[1])*slope));
+    const origin=[head[0]-left,head[1]-top];
+    const spreadRadius=Math.hypot(Math.max(origin[0],image.width-origin[0]),Math.max(origin[1],image.height-origin[1]));
     const cut={
-      ...imprint,view,cutTop:cutAt(0),cutBottom:cutAt(image.height),
+      ...imprint,view,origin,spreadRadius,cutTop:cutAt(0),cutBottom:cutAt(image.height),
       x:(left-view.x)/view.scaleX,y:(game.height-top-view.y)/view.scaleY,
       progress:0,emitted:0,
       tint:makeCanvas(image.width,image.height).getContext('2d'),
       blend:makeCanvas(image.width,image.height).getContext('2d')
     };
-    cut.halves=sampleHalves(cut,pixels);
+    preparePieces(cut,bodyPixels,gear);
     if (!cut.halves.length) return;
     cuts.add(cut);
     if (!layer) {
@@ -408,6 +495,7 @@
       advance:progress=>advanceCut(cut,progress),
       move:(arrow,dt,cast)=>{
         for (const half of cut.halves) moveSolid(half,dt,cast);
+        for (const piece of cut.gearPieces) if (!piece.held) moveSolid(piece,dt,cast);
         moveSolid(arrow,dt,cast);
       },
       explode:(x,y)=>explodeCut(cut,x,y)
