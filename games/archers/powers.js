@@ -8,9 +8,11 @@
   const enemies = new Set(), flying = new Map();
   const arrowScale=.72;
   const gravity=5;
-  const flightLimit=2.75;
+  const parked=new Set(), activeRains=new Set(), spentRains=new Set();
   const radiansToDegrees=180/Math.PI;
-  let options = [], mode = '', engine, staminaActor, reloadActor;
+  let options = [], mode = '', engine, staminaActor, reloadActor, reloadInput, reloadKeyboard, nativeGame;
+  let progress={};
+  const applied={};
   const word = (p, offset) => engine.HEAPU32[(p+offset) >>> 2];
   const byte = (p, offset) => engine.HEAPU8[p+offset];
   const list = p => {
@@ -22,19 +24,69 @@
   const parentOrigin = new URL(document.baseURI).origin;
   parent.postMessage({type:'archers:connect',id:'archers'},parentOrigin,[port.port2]);
   port.port1.onmessage = ({data}) => {
-    options = Array.isArray(data) ? data.slice(0,2) : [];
+    const seats=Array.isArray(data) ? data : data?.seats;
+    options=Array.isArray(seats) ? seats.slice(0,2) : [];
+    progress=data?.progress || {};
     for (const seat of [0,1]) if (!active(seat,'god')) selected[seat] = false;
   };
 
   function setMode(next) {
     if (mode === next) return;
-    for (const arrow of flying.keys()) remove(arrow);
+    for (const arrow of [...flying.keys(),...parked]) remove(arrow);
+    progress={};
     for (const arrow of styles.keys()) restoreStyle(arrow);
     players.clear(); bows.clear(); regularArrows.clear(); enemies.clear();
     selected.fill(false);
+    activeRains.clear();spentRains.clear();
     mode = next;
     window.clearGoldMelts();
     port.port1.postMessage(mode);
+  }
+
+  function startGame(m,game,kind) {
+    if (nativeGame?.game!==game) {
+      for (const arrow of [...flying.keys(),...parked]) remove(arrow);
+    }
+    engine=m;
+    nativeGame={game,kind};
+  }
+  on(20,(m,g)=>startGame(m,g,'single'));
+  on(21,(m,g)=>startGame(m,g,'coop'));
+  on(22,(m,g)=>startGame(m,g,'pvp'));
+
+  function consumeProgress(key,min,max,apply) {
+    const command=progress[key];
+    if (!command || applied[key]===command.id || !Number.isInteger(command.value) ||
+        command.value<min || command.value>max) return;
+    if (apply(command.value)!==false) applied[key]=command.id;
+  }
+  on(23,(m,iterator)=>{
+    if (m.HEAP32[iterator/4]!==-1) return;
+    const spawner=word(iterator,12);
+    if (!nativeGame || nativeGame.kind!==mode || mode==='pvp') return;
+    const offset=mode==='coop' ? 76 : 64;
+    if (word(nativeGame.game,offset)!==spawner) return;
+    consumeProgress('wave0',1,100,value=>{m.HEAP32[(spawner+100)/4]=value-1;});
+  });
+
+  function updateScore() {
+    if (!nativeGame || nativeGame.kind!==mode || !word(nativeGame.game,8)) return;
+    const {game}=nativeGame, {asm,HEAP32}=engine;
+    if (mode==='pvp') {
+      const klass=word(2815904,0), points=klass && word(klass,92);
+      if (!points) return;
+      for (const seat of [0,1]) consumeProgress('score'+seat,0,99,value=>{
+        HEAP32[(points+28+4*seat)/4]=value;
+        asm.pvpScore(game,0);
+      });
+    } else {
+      consumeProgress('score0',0,1000000,value=>{
+        const hud=word(game,16);
+        if (!hud) return false;
+        HEAP32[(game+32)/4]=value;
+        asm.runScore(hud,value,word(game,36),0);
+      });
+    }
   }
 
   // Menu objects are rebuilt for each mode. Borrowed buttons use the game's
@@ -95,9 +147,15 @@
     }
   }
 
+  function defaultButton(menu) {
+    return list(word(menu.listView,16)).find(button=>{
+      const prefab=button && word(button,20);
+      return prefab && word(prefab,16)===0;
+    });
+  }
   function createGodRow(menu) {
     const {asm}=engine;
-    const standard=word(word(menu.listView,16),16);
+    const standard=defaultButton(menu);
     if (!standard || !word(standard,8) || !word(standard,24) || !word(standard,32)) return null;
     const source=asm.transform(standard,0);
     const content=asm.getParent(source,0);
@@ -137,6 +195,9 @@
     asm.setActive(asm.gameObject(text,0),1,0);
     const stats=word(button,52);
     if (stats) asm.setActive(asm.gameObject(stats,0),0,0);
+    // These are the cloned row's own colors. Stock rows keep their palette.
+    engine.HEAPF32.set([.99,.73,.24,1],(button+76)/4);
+    engine.HEAPF32.set([.91,.77,.45,1],(button+92)/4);
     asm.initButton(button,2147483647,0);
     asm.unselectArrowButton(button,0);
     return {button,content,visible:false,highlighted:false};
@@ -213,12 +274,20 @@
   on(12,(m,control,event)=>{if (engine && !word(event,268)) pick(m,control);});
   on(13,pick);
 
-  function update(m, input) {
+  on(24,()=>{
+    if (mode!=='single' || !selected[0]) return;
+    selected[0]=false;
+    for (const [actor,seat] of players) if (seat===0) regularArrows.delete(actor);
+  });
+
+  function update(m,input,keyboard) {
     engine = m;
     const seat = word(input,32) === 273 ? 1 : 0;
     const actor = word(input,24);
     staminaActor = actor && active(seat,'stamina') ? actor : 0;
     reloadActor = actor && active(seat,'reload') ? actor : 0;
+    reloadInput=reloadActor ? input : 0;
+    reloadKeyboard=keyboard;
     refillStamina(staminaActor);
     if (!actor) return;
     const bow = word(actor,28);
@@ -249,12 +318,29 @@
     asm.pullString(string,0,0);
   }
 
-  on(1,update);
-  on(2,update);
+  on(1,(m,input)=>update(m,input,true));
+  on(2,(m,input)=>update(m,input,false));
   on(14,()=>{
     refillStamina(staminaActor);
-    if (alive(reloadActor) && byte(reloadActor,93)) chargeBow(word(reloadActor,28));
-    staminaActor=reloadActor=0;
+    if (alive(reloadActor)) {
+      const {asm}=engine;
+      const input=reloadInput;
+      const held=reloadKeyboard ?
+        Boolean(asm.keyHeld(word(input,40),0) || asm.keyHeld(word(input,44),0) ||
+          window.archersHold?.(players.get(reloadActor))) : Boolean(window.archersHold?.(0));
+      if (!byte(reloadActor,93) && held && !asm.uiBlocksInput(word(input,16),0)) {
+        asm.tryNock(reloadActor,0);
+      }
+      if (byte(reloadActor,93)) {
+        const bow=word(reloadActor,28);
+        chargeBow(bow);
+        // Fire on the press itself. Only rapid-fire inputs have a cooldown float.
+        engine.HEAPU8[reloadInput+52]=0;
+        asm.fire(reloadActor,0);
+        if (byte(bow,36)) engine.HEAPF32[(reloadInput+56)/4]=0;
+      }
+    }
+    staminaActor=reloadActor=reloadInput=0;
   });
   function refillStamina(actor) {
     if (!alive(actor)) return;
@@ -282,8 +368,8 @@
     if (!loaded || loaded===override?.standard) return;
     const menu=pickers.get(seat) || pickers.get(0);
     if (!menu) return;
-    const button=word(word(menu.listView,16),16);
-    const standard=word(button,20);
+    const button=defaultButton(menu);
+    const standard=button && word(button,20);
     if (!standard) return;
     regularArrows.set(actor,{original:loaded,standard});
     if (loaded!==standard) setAmmo(actor,bow,standard);
@@ -294,7 +380,8 @@
   }
   function isGodArrow(actor,arrow) {
     const override=regularArrows.get(actor);
-    return override && selected[players.get(actor)] && word(arrow,16)===word(override.standard,16);
+    const seat=players.get(actor);
+    return override && active(seat,'god') && selected[seat] && word(arrow,16)===0;
   }
 
   // Use the renderer type already loaded by the native game.
@@ -355,7 +442,24 @@
       restoreStyle(arrow);
     }
   });
-  on(6, (m,arrow) => {styles.delete(arrow); flying.delete(arrow);});
+  on(6, (m,arrow) => {styles.delete(arrow); flying.delete(arrow); parked.delete(arrow);});
+  window.retainGodArrow=arrow=>flying.has(arrow) || parked.has(arrow);
+  on(25,(m,arrow)=>{
+    if (activeRains.delete(arrow)) spentRains.add(arrow);
+  });
+  on(26,(m,rain)=>{
+    engine=m;
+    const arrow=word(rain,16);
+    spentRains.delete(arrow);
+    if (arrow) activeRains.add(arrow);
+  });
+  window.rainSourceDone=iterator=>{
+    const arrow=word(word(iterator,16),16);
+    if (!arrow || !word(arrow,8)) return true;
+    if (spentRains.delete(arrow)) return true;
+    activeRains.add(arrow);
+    return false;
+  };
   on(10, (m,actor) => enemies.add(actor));
   on(11, (m,actor) => {
     if (players.has(actor)) bows.delete(word(actor,28));
@@ -374,6 +478,7 @@
         }
         const string=word(word(word(victim,28),16),16);
         if (string && word(string,8)) asm.rendererEnabled(string,0,0);
+        asm.nativeBlood(victim,0);
         window.meltArcher(points);
       }
     }
@@ -399,10 +504,7 @@
     const index=out/4;
     if (!flight.position) startFlight(arrow,flight,out);
     flight.elapsed+=dt;
-    if (flight.elapsed>=flightLimit) {
-      remove(arrow);
-      return;
-    }
+    if (!flight.target && flight.elapsed>.8) return;
     const [x,y,z]=flight.position;
     let [vx,vy]=flight.velocity;
     const target=flight.target && word(word(flight.target,16),20);
@@ -420,7 +522,9 @@
       const steering=Math.min(1,flight.elapsed/.16);
       const turn=Math.min(6,3.6+1.4/Math.max(.5,distance))*dt*steering;
       const guided=heading+Math.max(-turn,Math.min(turn,error));
-      const speed=Math.hypot(vx,vy);
+      const pace=Math.max(5,Math.min(flight.launchSpeed,distance*6));
+      const braking=1-.5*Math.abs(error)/Math.PI;
+      const speed=Math.hypot(vx,vy)+(pace*braking-Math.hypot(vx,vy))*Math.min(1,dt*5);
       vx=Math.cos(guided)*speed;
       vy=Math.sin(guided)*speed;
     }
@@ -430,8 +534,12 @@
     if (dx!==undefined && stepSquared>0) {
       const nearest=Math.max(0,Math.min(1,(dx*stepX+dy*stepY)/stepSquared));
       if (Math.hypot(dx-nearest*stepX,dy-nearest*stepY)<.39) {
+        flight.position=[x+nearest*stepX,y+nearest*stepY,z];
+        flight.velocity=[vx,vy];
+        positionFlight(transform,flight,out);
         melt(flight.target,out);
-        remove(arrow);
+        flying.delete(arrow);
+        parked.add(arrow);
         return;
       }
     }
@@ -469,6 +577,7 @@
     const launchSpeed=Math.hypot(vx,vy);
     const heading=launchSpeed>.5 ? Math.atan2(vy,vx) : flight.direction;
     const speed=Math.min(37,Math.max(18,launchSpeed));
+    flight.launchSpeed=speed;
     flight.velocity=[Math.cos(heading)*speed,Math.sin(heading)*speed];
     asm.getAngles(out,transform,0);
     flight.angle=f[index+2];
@@ -506,10 +615,12 @@
   }
   function remove(arrow) {
     flying.delete(arrow);
+    parked.delete(arrow);
     restoreStyle(arrow);
     if (word(arrow,8)) engine.asm.removeArrow(arrow,0);
   }
   window.updateArchers = () => {
+    updateScore();
     if (!flying.size) return;
     const dt=Math.min(.06,engine.asm.delta(0));
     if (dt<=0) return;

@@ -588,7 +588,30 @@
             button.addEventListener('click',()=>void run({action:'set',id:game.id,seat,option,enabled:!state[option]}));
             controls.append(button);
           }
-          row.append(name,controls); rows.push(row);
+          row.append(name,controls);
+          if (game.mode==='pvp' || seat===0) {
+            for (const [field,label,max] of game.mode==='pvp' ? [['score','PvP score',99]] :
+              [['score','Run score',1000000],['wave','Next wave',100]]) {
+              const form=document.createElement('form');
+              form.className='archers-progress';
+              const caption=document.createElement('label');
+              caption.textContent=label;
+              const input=document.createElement('input');
+              input.type='number';input.min=field==='wave'?'1':'0';input.max=String(max);input.required=true;
+              caption.append(input);
+              const button=document.createElement('button');
+              button.type='submit';button.textContent='Set';
+              button.setAttribute('aria-label','Set '+label.toLowerCase());
+              form.append(caption,button);
+              form.addEventListener('submit',e=>{
+                e.preventDefault();
+                if (!form.reportValidity()) return;
+                void run({action:'progress',id:game.id,mode:game.mode,seat,field,value:input.valueAsNumber});
+              });
+              row.append(form);
+            }
+          }
+          rows.push(row);
         });
       }
       list.replaceChildren(...rows);
@@ -599,10 +622,14 @@
       // A grant takes priority over an in-flight roster refresh.
       const current = ++ticket;
       pending = true;
-      if (body.action === 'set') for (const btn of list.querySelectorAll('button')) btn.disabled=true;
+      if (body.action !== 'list') for (const btn of list.querySelectorAll('button')) btn.disabled=true;
       try {
         const result = await gameControlRequest('/archers/controls',body);
-        if (current === ticket) show(result.games);
+        if (current === ticket) {
+          show(result.games);
+          if (body.action==='progress') message.textContent=body.field==='wave' ?
+            'Wave '+body.value+' queued for the next spawn.' : 'Score '+body.value+' sent.';
+        }
       } catch (error) {
         if (current !== ticket) return;
         if ([401,403].includes(error.status)) {forget();return;}

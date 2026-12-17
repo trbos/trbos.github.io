@@ -6,7 +6,9 @@
     {pull:['ArrowRight','ArrowRight',39],up:['ArrowUp','ArrowUp',38],down:['ArrowDown','ArrowDown',40],jump:['ShiftRight','Shift',16,2]}
   ];
   const fingers = new Map();
-  let layout = 'single';
+  let layout = 'single', soloPointer;
+  window.archersHold=seat=>layout==='single' ? seat===0 && soloPointer!==undefined :
+    Array.from(fingers.values()).some(f=>f.player===seat && f.action==='pull');
   function key(player, action, pressed) {
     const [code, value, keyCode, location=0] = keys[player][action];
     canvas.dispatchEvent(new KeyboardEvent(pressed ? 'keydown' : 'keyup',{
@@ -21,6 +23,7 @@
     key(finger.player,finger.action,false);
   }
   function reset() {
+    soloPointer=undefined;
     for (const id of fingers.keys()) release(id);
   }
   function select(next) {
@@ -36,8 +39,12 @@
   ArchersBridge.on(2, () => select('single'));
 
   canvas.addEventListener('pointerdown', event => {
-    if (layout === 'single' || event.pointerType !== 'touch') return;
     const x = event.clientX / canvas.clientWidth, y = event.clientY / canvas.clientHeight;
+    if(layout==='single'){
+      if (event.button===0 && x<.34 && y>.085 && y<.67) soloPointer=event.pointerId;
+      return;
+    }
+    if (event.pointerType !== 'touch') return;
     // Leave the native menu, inventory, pause and dialog hit areas alone.
     const coop = layout === 'coop';
     if (y < .13 || y > .89 || (coop ? x > .29 : x > .222 && x < .778)) return;
@@ -62,7 +69,10 @@
     f.aim = aim;
   });
   for (const type of ['pointerup','pointercancel','lostpointercapture']) {
-    canvas.addEventListener(type,event => release(event.pointerId));
+    addEventListener(type,event=>{
+      if (event.pointerId===soloPointer) soloPointer=undefined;
+      release(event.pointerId);
+    },true);
   }
   addEventListener('blur',reset);
   document.addEventListener('visibilitychange',reset);

@@ -19,6 +19,8 @@ Original downloaded byte hashes:
 
 The game wrapper polls the Archers controls endpoint on the configured game service. It sends a random tab key, current mode and synchronization counters. The sandbox receives only the two seats' temporary options through its own message port. It never receives owner credentials. Leaving the game expires the controls. The in-game store still checks the real score when saving selections.
 
-The God Arrow appears as a temporary row in the native arrow list after an owner grant. It uses the default Unity projectile with a gold tint and a reduced flight scale. In flight it starts at the bow's release angle and steers toward a live opponent. On impact the native game awards the defeat while a single-color silhouette shrinks into the ground.
+Owner progress edits apply to the active session. In Solo and Co-op, the run score and next enemy wave are shared. PvP score is tracked separately for each seat. Wave changes apply at the next native squad spawn, using the game's one-based numbering in the owner panel.
+
+The God Arrow uses a gold-tinted native default projectile and adds a distinct gold row to the inventory. It steers from the bow's release angle, keeps its place in the arena after impact, and uses the native hit particles alongside a gold dissolve. No Reload fires a fully drawn shot immediately, including from held input. Arrow Rain keeps summoning at its normal cadence until its source arrow is removed.
 
 Run the build, touch, save and grant tests with `node --test .github/scripts/archers-*.test.cjs`.

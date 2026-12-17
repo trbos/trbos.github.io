@@ -18,9 +18,9 @@
     if (hash !== '385197d83e01941d5ecd45a0985ca2607e65640359e6d6c21367de5e0d54f2c4') {
       throw Error('Unknown Archers build');
     }
-    // Reserve one table entry for a (kind, instance, argument) callback.
+    // Reserve table entries for the game callbacks.
     // Inserting calls at method boundaries keeps all existing indices stable.
-    const changes = [[0xf8f3, 6, [...leb(slot+1),...leb(slot+1)]]];
+    const changes = [[0xf8f3, 6, [...leb(slot+2),...leb(slot+2)]]];
     let growth = 0;
     function listen(offset, length, locals, kind, arg) {
       const size = leb(length);
@@ -62,6 +62,27 @@
     listen(11751804,119,1,12,1);
     listen(11751547,255,1,13);
 
+    listen(17297394,788,3,20);
+    listen(17291593,1723,3,21);
+    listen(17287915,958,3,22);
+    listen(2525421,4654,5,23);
+    listen(17271513,122,1,24);
+    listen(3460116,290,3,25);
+    listen(17256802,67,1,26);
+
+    // Arrow.Fire normally queues a seven-second cleanup. Keep that callback
+    // for stock arrows, and let God Arrow use the arena's scene lifetime.
+    const guard=[0x20,0,0x41,...leb(slot+1),0x11,7,0,0x45,0x04,0x40];
+    changes.push([1022875,2,leb(555+guard.length+1)],[1023178,0,guard],[1023207,0,[0x0b]]);
+    growth+=guard.length+1;
+
+    // End an Arrow Rain with its parent projectile instead of a fixed count.
+    // Negative arguments distinguish the rain iterator from the flight check.
+    const rainGuard=[0x41,0,0x20,0,0x6b,0x41,...leb(slot+1),0x11,7,0,0x0d,0];
+    const rainDelta=rainGuard.length-9;
+    changes.push([17255996,2,leb(804+rainDelta)],[17256410,9,rainGuard]);
+    growth+=rainDelta;
+
     // Expose only the existing Unity methods used by the game adapter.
     const methods = {
       transform:522, gameObject:566, position:631, camera:12369, project:6324,
@@ -78,7 +99,8 @@
       anchorsMin:1965, setAnchorsMin:1964, anchorsMax:2409, setAnchorsMax:1681,
       pivot:1759, setPivot:2408, anchored:911, setAnchored:1218,
       sizeDelta:1421, setSizeDelta:1551, rect:902,
-      selectArrowButton:48865, unselectArrowButton:48867, pullString:21150
+      selectArrowButton:48865, unselectArrowButton:48867, pullString:21150,
+      fire:2814, tryNock:6374, keyHeld:2854, uiBlocksInput:6380, nativeBlood:21318, runScore:4367, pvpScore:8633
     };
     const exports = [];
     for (const [name, index] of Object.entries(methods)) {
@@ -100,13 +122,18 @@
     engine = module;
     // Re-export the JS callback as a typed WebAssembly function for Safari.
     const adapter = new WebAssembly.Module(new Uint8Array([
-      0,97,115,109,1,0,0,0, 1,7,1,96,3,127,127,127,0,
-      2,7,1,1,97,1,98,0,0, 7,5,1,1,98,0,0
+      0,97,115,109,1,0,0,0,
+      1,12,2,96,3,127,127,127,0,96,1,127,1,127,
+      2,13,2,1,97,1,98,0,0,1,97,1,99,0,1,
+      7,9,2,1,98,0,0,1,99,0,1
     ]));
     const event = (kind, self, arg) => {
       for (const fn of events.get(kind) || []) fn(engine, self, arg);
     };
-    module.asm.wh.set(slot, new WebAssembly.Instance(adapter, {a:{b:event}}).exports.b);
+    const retained=value=>Number(value<0 ? window.rainSourceDone?.(-value)===true : window.retainGodArrow?.(value)===true);
+    const callbacks=new WebAssembly.Instance(adapter,{a:{b:event,c:retained}}).exports;
+    module.asm.wh.set(slot,callbacks.b);
+    module.asm.wh.set(slot+1,callbacks.c);
   }
   function on(kind, fn) {
     if (!events.has(kind)) events.set(kind, []);

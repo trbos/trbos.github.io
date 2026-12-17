@@ -36,7 +36,7 @@
       if (request !== current) return;
       id = state.id;
       rev = state.rev;
-      port.postMessage(state.seats);
+      port.postMessage({seats:state.seats,progress:state.progress});
     } catch {
       if (request !== current || stopped) return;
       port.postMessage([]);
