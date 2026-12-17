@@ -7,10 +7,6 @@
   const bloodCount=320;
   const cuts=new Set();
   const blasts=[], looseGear=[];
-  const materials={
-    armor:{rebound:.23,damping:.76,spin:2.1,inverseInertia:.85},
-    weapon:{rebound:.68,damping:.93,spin:5.4,inverseInertia:2.5}
-  };
   let particles=[];
   let layer, context, lastFrame;
 
@@ -51,8 +47,8 @@
     const frame=paint.getImageData(0,0,width,height).data;
     paint.clearRect(0,0,width,height);
     paint.translate(-left,-top);
-    // Assign visible pixels to the foremost native sprite so overlapping
-    // equipment keeps its own material instead of inheriting the gold tint.
+    // Assign visible pixels to the foremost native sprite so an overlapping
+    // weapon keeps its colors through the cut.
     meshes.sort((a,b)=>(a.layer-b.layer)||(a.order-b.order)||(b.z-a.z));
     for (const mesh of meshes) {
       paint.fillStyle=ownerColor(mesh.group || 0);
@@ -113,7 +109,7 @@
     paint.putImageData(mask,0,0);
     for (const item of [original,body,...gearSurfaces]) item.painter.putImageData(item.colors,0,0);
     return {image,original:original.canvas,body:body.canvas,left,top,bodyPixels:body.colors.data,
-      gear:gearSurfaces.map(({kind,anchor,canvas,colors})=>({kind,anchor,image:canvas,pixels:colors.data}))};
+      gear:gearSurfaces.map(({anchor,canvas,colors})=>({anchor,image:canvas,pixels:colors.data}))};
   }
 
   function pointsBySide(cut,pixels,carryColor) {
@@ -167,7 +163,7 @@
       });
       return [half];
     });
-    cut.gearPieces=gear.flatMap(({kind,anchor,image,pixels})=>{
+    cut.gearPieces=gear.flatMap(({anchor,image,pixels})=>{
       let heldSide=0;
       if (anchor) {
         const y=Math.max(0,Math.min(1,(anchor[1]-cut.top)/cut.image.height));
@@ -178,12 +174,10 @@
         if (!points.length) return [];
         const side=index===0 ? -1 : 1;
         const item=buildHalf(cut,points,side);
-        const material=materials[kind];
         const held=side===heldSide && cut.halves.find(half=>half.side===side);
         return [{
-          ...item,...material,image,kind,held,spin:-side*material.spin,
-          vx:side*(kind==='armor' ? 1.4 : 3.4),
-          vy:kind==='armor' ? .45 : 1.85
+          ...item,image,held,rebound:.68,damping:.93,inverseInertia:2.5,
+          spin:-side*5.4,vx:side*3.4,vy:1.85
         }];
       });
     });

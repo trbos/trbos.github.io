@@ -120,7 +120,7 @@
       rendererActive:12349, activeInHierarchy:1966, sprite:1117,
       spriteVertices:4950, spriteTriangles:7815, cast2D:13633,
       sortingLayer:20893, sortingOrder:8417, layerValue:12376,
-      isChildOf:11323, behaviourEnabled:2776, connectedBody:9210,
+      isChildOf:11323, behaviourEnabled:2776,
       playExplosion:21226, playArmorHit:4364,
       typeOf:10850, components:2774, rendererEnabled:2446, initButton:21216,
       activeSelf:7835, setActive:837,

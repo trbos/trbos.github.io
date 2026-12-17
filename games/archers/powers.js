@@ -498,14 +498,11 @@
 
   // Use the renderer type already loaded by the native game.
   function sprites(actor,component) {
-    return objectSprites(actor,engine.asm.gameObject(component,0));
-  }
-  function objectSprites(actor,object) {
     const {asm} = engine;
     const head = word(word(actor,16),16);
     const first = word(word(head,56),16);
     if (!first) return [];
-    return list(asm.components(object,asm.typeOf(first,0),1,1,1,0,0,0));
+    return list(asm.components(asm.gameObject(component,0),asm.typeOf(first,0),1,1,1,0,0,0));
   }
   function tintArrow(actor,arrow) {
     if (styles.has(arrow)) return;
@@ -658,13 +655,15 @@
         const arrow=byte(victim,93) && word(bow,40);
         const root=asm.transform(victim,0);
         const renderers=new Set(sprites(victim,victim));
+        if (helmet && word(helmet,8)) {
+          for (const renderer of sprites(victim,helmet)) renderers.add(renderer);
+        }
         const groupByRenderer=new Map();
         const gear=[];
-        const bodyRenderers=new Set(parts.flatMap(part=>list(word(part,56))));
-        function group(kind,anchor,items) {
+        function groupWeapon(anchor,items) {
           const members=items.filter(renderer=>renderer && !groupByRenderer.has(renderer));
           const id=gear.length+1;
-          gear.push({kind,anchor});
+          gear.push({anchor});
           for (const renderer of members) {
             renderers.add(renderer);
             groupByRenderer.set(renderer,id);
@@ -672,7 +671,7 @@
           return id;
         }
         if (arrow && word(arrow,8)) {
-          group('weapon',project(word(victim,20),camera,out),sprites(victim,arrow));
+          groupWeapon(project(word(victim,20),camera,out),sprites(victim,arrow));
         }
         let bowGroup=0;
         if (bow && word(bow,8)) {
@@ -683,28 +682,8 @@
             word(holder,20)===word(bow,20);
           if (belongs) {
             const grip=asm.getParent(transform,0);
-            bowGroup=group('weapon',held ? project(grip,camera,out) : null,sprites(victim,bow));
+            bowGroup=groupWeapon(held ? project(grip,camera,out) : null,sprites(victim,bow));
           }
-        }
-        if (helmet && word(helmet,8)) {
-          const helmetTransform=asm.transform(helmet,0);
-          const headTransform=asm.transform(parts[0],0);
-          const joint=word(helmet,28);
-          const strapped=joint && word(joint,8) && asm.behaviourEnabled(joint,0) &&
-            asm.connectedBody(joint,0)===word(parts[0],36);
-          const mounted=asm.isChildOf(helmetTransform,headTransform,0);
-          if (mounted || strapped || asm.isChildOf(helmetTransform,root,0)) {
-            group('armor',mounted || strapped ? head : null,sprites(victim,helmet));
-          }
-        }
-        const shoulder=players.has(victim) && word(victim,96);
-        if (shoulder && word(shoulder,8) && asm.activeInHierarchy(shoulder,0)) {
-          group('armor',project(parts[11],camera,out),objectSprites(victim,shoulder));
-        }
-        for (const part of parts) {
-          if (!part || !word(part,8) || !byte(part,32) || !asm.isChildOf(asm.transform(part,0),root,0)) continue;
-          const armor=sprites(victim,part).filter(renderer=>!bodyRenderers.has(renderer));
-          if (armor.length) group('armor',byte(part,104) ? null : project(part,camera,out),armor);
         }
         const meshes=[];
         for (const renderer of renderers) {
