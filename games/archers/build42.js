@@ -105,6 +105,12 @@
     // up its own projectiles when they leave the world or the round ends.
     changes.push([1023178,29,new Uint8Array(29).fill(0x01)]);
 
+    // Stop a repeat nock before it spends stamina or consumes ammunition.
+    // The typed bridge uses a negative argument for a player, positive for rain.
+    const nockGuard=[0x41,0,0x20,0,0x6b,0x41,...leb(slot+1),0x11,7,0,0x04,0x40,0x41,0,0x0f,0x0b];
+    changes.push([2532096,2,leb(436+nockGuard.length)],[2532103,0,nockGuard]);
+    growth+=nockGuard.length;
+
     // End a finished storm (1), or reuse its normal wait when emissions
     // are busy (2). Replace the entire original branch, including its depth.
     const rainGuard=[
@@ -127,7 +133,6 @@
       initSwitch:49478, transitionSwitch:21362,
       setParent:2179, persistObject:6059, transformPoint:7820,
       rendererActive:12349, activeInHierarchy:1966, sprite:1117,
-      partCollider:3912, colliderBounds:9211,
       spriteVertices:4950, spriteTriangles:7815, cast2D:13633,
       playExplosion:21226, playArmorHit:4364,
       typeOf:10850, components:2774, rendererEnabled:2446, initButton:21216,
@@ -175,7 +180,7 @@
     const event = (kind, self, arg) => {
       for (const fn of events.get(kind) || []) fn(engine, self, arg);
     };
-    const decision=iterator=>window.rainAction?.(iterator) ?? 0;
+    const decision=value=>value<0 ? Number(window.godArrowBusy?.(-value)===true) : window.rainAction?.(value) ?? 0;
     const callbacks=new WebAssembly.Instance(adapter,{a:{b:event,c:decision}}).exports;
     module.asm.wh.set(slot,callbacks.b);
     module.asm.wh.set(slot+1,callbacks.c);
