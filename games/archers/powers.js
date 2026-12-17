@@ -15,7 +15,7 @@
   let rainCredits=rainBurst, lastRainCheck;
   const radiansToDegrees=180/Math.PI;
   let options = [], mode = '', engine, staminaActor, reloadActor, reloadInput, reloadKeyboard, nativeGame;
-  let progress={}, soloGodSlot, soloSlots;
+  let progress={}, personalProgress={}, soloGodSlot, soloSlots;
   const applied={};
   const word = (p, offset) => engine.HEAPU32[(p+offset) >>> 2];
   const byte = (p, offset) => engine.HEAPU8[p+offset];
@@ -31,13 +31,21 @@
     const seats=Array.isArray(data) ? data : data?.seats;
     options=Array.isArray(seats) ? seats.slice(0,2) : [];
     progress=data?.progress || {};
+    for (const [key,queued] of Object.entries(personalProgress)) {
+      if (!data?.settings?.[queued.seat]?.[queued.field]) delete personalProgress[key];
+    }
+    const command=data?.command;
+    if (command && data.mode===mode) personalProgress[command.field+command.seat]=command;
+    window.archersSettings?.sync(data?.mode,data?.settings,(seat,option,value)=>{
+      port.port1.postMessage({type:'setting',seat,option,value});
+    },()=>port.port1.postMessage({type:'refresh-settings'}));
     for (const seat of [0,1]) if (!active(seat,'god')) selected[seat] = false;
   };
 
   function setMode(next) {
     if (mode === next) return;
     for (const arrow of flying.keys()) remove(arrow);
-    progress={};
+    progress={}; personalProgress={};
     for (const arrow of styles.keys()) restoreStyle(arrow);
     players.clear(); bows.clear(); regularArrows.clear(); enemies.clear();
     selected.fill(false);
@@ -64,10 +72,12 @@
   on(22,(m,g)=>startGame(m,g,'pvp'));
 
   function consumeProgress(key,min,max,apply) {
-    const command=progress[key];
+    const command=personalProgress[key] || progress[key];
     if (!command || applied[key]===command.id || !Number.isInteger(command.value) ||
         command.value<min || command.value>max) return;
-    if (apply(command.value)!==false) applied[key]=command.id;
+    if (apply(command.value)===false) return;
+    applied[key]=progress[key]?.id;
+    delete personalProgress[key];
   }
   on(23,(m,iterator)=>{
     if (m.HEAP32[iterator/4]!==-1) return;

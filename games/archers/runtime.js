@@ -44,6 +44,10 @@
   });
   for(const name of ['pointerdown','keydown','touchstart'])canvas.addEventListener(name,()=>state.inputEvents++,{passive:true});
   canvas.addEventListener('contextmenu',e=>e.preventDefault());
+  // A touch tap can reach Unity without moving keyboard focus into its frame.
+  canvas.addEventListener('pointerup',event=>{
+    if (event.isTrusted && event.pointerType==='touch') canvas.focus({preventScroll:true});
+  },{capture:true,passive:true});
   // Mobile browsers cannot lock the cursor. Native touch input continues through
   // the canvas; suppress only that unsupported request once touch is observed.
   canvas.addEventListener('pointerdown',event=>{if(event.pointerType==='touch')canvas.requestPointerLock=()=>Promise.resolve();},{capture:true,passive:true});
@@ -81,7 +85,7 @@
         return 'no-store';
       },
       preMainLoop(){state.loopEntries=(state.loopEntries||0)+1;},
-      postMainLoop(){state.frames++;if(scan)scan();window.updateArchers?.();},
+      postMainLoop(){state.frames++;if(scan)scan();window.updateArchers?.();window.archersSettings?.update();},
       onAbort(message){fail(message||'Game engine aborted.');},
       quit(status,error){if(status!==0)fail(error||'Game engine stopped ('+status+').');throw error;},
       showBanner(message,type){if(type==='error')fail(message);}

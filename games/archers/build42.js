@@ -85,6 +85,10 @@
     // ArrowSlots.Init exposes the native HUD when the rule grants a slot.
     listen(10797625,895,3,31,1);
 
+    // Track the native Settings GameObject for the lifetime of its scene.
+    listen(5778427,395,5,33);
+    listen(17343110,12,1,34);
+
     // Limit keyboard and swipe switching to the currently enabled native slots.
     const slotCount=[0x20,0,0x28,2,44];
     const eligible=index=>[...slotCount,0x41,index,0x4e,0x71];

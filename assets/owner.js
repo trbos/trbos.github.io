@@ -568,9 +568,17 @@
     const labels = {god:'God Arrow', stamina:'Infinite stamina', reload:'No reload', arrows:'All arrows'};
     const modes = {single:'Solo',pvp:'PvP',coop:'Co-op'};
     let ticket=0, pending=false, timer, previous='';
-    function show(games) {
+    async function settingsRequest(body) {
+      if (!session || !verified) throw new RequestError(401);
+      if (session.expiresAt<=Date.now()/1000+60 && !await checkOwner(session,epoch)) throw new RequestError(401);
+      return request(SUPABASE_URL+'/functions/v1/archers-settings',{
+        method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.accessToken},
+        body:JSON.stringify(body)
+      });
+    }
+    function show(games,granted) {
       if (!Array.isArray(games)) throw new RequestError();
-      const snapshot = JSON.stringify(games);
+      const snapshot = JSON.stringify([games,granted]);
       message.textContent = games.length ? '' : 'No players online.';
       if (snapshot === previous) return;
       previous = snapshot;
@@ -581,15 +589,28 @@
           const row = document.createElement('li'), name = document.createElement('span');
           const controls = document.createElement('div');
           name.textContent = 'Player '+(seat+1)+' · '+modes[game.mode]+' · '+game.id.slice(0,6).toUpperCase();
-          for (const [option,label] of Object.entries(labels)) {
+          const profile=granted[game.id];
+          const canSetProgress=game.mode==='pvp' || seat===0;
+          const grantLabels={...labels};
+          if (canSetProgress) grantLabels.score='Allow score changes';
+          if (seat===0 && game.mode!=='pvp') grantLabels.wave='Allow wave changes';
+          for (const [option,label] of Object.entries(grantLabels)) {
+            const allowed=profile?.some(grant=>grant.seat===seat && grant.option===option) ?? state[option]===true;
             const button = document.createElement('button');
             button.type = 'button'; button.textContent = label;
-            button.setAttribute('aria-pressed',String(state[option]===true));
-            button.addEventListener('click',()=>void run({action:'set',id:game.id,seat,option,enabled:!state[option]}));
+            button.setAttribute('aria-pressed',String(allowed));
+            if (!profile) {
+              button.dataset.waitingForSettings='true';
+              button.disabled=true;
+              button.title='Player must refresh Ragdoll Archers to receive settings grants.';
+            }
+            button.addEventListener('click',()=>void run({
+              action:'grant',id:game.id,seat,option,enabled:!allowed
+            }));
             controls.append(button);
           }
           row.append(name,controls);
-          if (game.mode==='pvp' || seat===0) {
+          if (canSetProgress) {
             for (const [field,label,max] of game.mode==='pvp' ? [['score','PvP score',99]] :
               [['score','Run score',1000000],['wave','Next wave',100]]) {
               const form=document.createElement('form');
@@ -624,9 +645,22 @@
       pending = true;
       if (body.action !== 'list') for (const btn of list.querySelectorAll('button')) btn.disabled=true;
       try {
-        const result = await gameControlRequest('/archers/controls',body);
+        if (body.action==='grant') await settingsRequest({...body,action:'set'});
+        const result = await gameControlRequest('/archers/controls',body.action==='grant'?{action:'list'}:body);
+        if (current!==ticket) return;
+        let granted={};
+        if (result.games?.length) {
+          try {
+            const profiles=await settingsRequest({action:'list',ids:result.games.map(game=>game.id)});
+            granted=profiles.games || {};
+          } catch (error) {
+            if ([401,403].includes(error.status)) throw error;
+            message.textContent='Unable to load permanent grants.';
+            return;
+          }
+        }
         if (current === ticket) {
-          show(result.games);
+          show(result.games,granted);
           if (body.action==='progress') message.textContent=body.field==='wave' ?
             'Wave '+body.value+' queued for the next spawn.' : 'Score '+body.value+' sent.';
         }
@@ -636,7 +670,7 @@
         message.textContent = error.status === 409 ? 'Player disconnected.' : 'Unable to reach Archers.';
       } finally {
         if (current === ticket) {
-          for (const btn of list.querySelectorAll('button')) btn.disabled=false;
+          for (const btn of list.querySelectorAll('button:not([data-waiting-for-settings])')) btn.disabled=false;
           pending = false;
           timer=setTimeout(()=>void run(),5000);
         }
