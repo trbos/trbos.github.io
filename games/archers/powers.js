@@ -611,12 +611,6 @@
   });
   on(27, (m,arrow) => gunReady.add(arrow));
   window.retainGodArrow=arrow=>flying.has(arrow);
-  window.godArrowBusy=actor=>{
-    const seat=players.get(actor);
-    if (!active(seat,'god') || !(selected[seat] || (mode==='single' && selectedGodSlot()))) return false;
-    for (const flight of flying.values()) if (flight.seat===seat) return true;
-    return false;
-  };
   on(25,(m,arrow)=>{
     if (activeRains.delete(arrow)) spentRains.add(arrow);
   });
@@ -693,7 +687,7 @@
     return {points,triangles};
   }
 
-  function melt(victim,out,position,velocity) {
+  function melt(victim,out,position,velocity,delay) {
     let cut;
     const {asm,HEAPF32:f}=engine;
     const camera=asm.camera(0);
@@ -712,7 +706,7 @@
       cut=window.meltArcher({
         impact:[f[out/4+4],canvas.height-f[out/4+5]],
         direction:[velocity[0]*view.scaleX,-velocity[1]*view.scaleY],
-        meshes,line,view
+        meshes,line,view,speed:Math.hypot(...velocity),delay,onExplode:playGoldExplosion
       });
       if (cut) {
         for (const sprite of renderers) {
@@ -723,7 +717,6 @@
       }
     }
     asm.defeat(victim,0,0);
-    return cut;
   }
 
   function enterBounds(x,y,dx,dy,cx,cy,rx,ry,limit) {
@@ -741,14 +734,14 @@
     return enter;
   }
 
-  function hitEnemy(flight,x,y,dx,dy,out,limit) {
+  function hitEnemy(flight,x,y,dx,dy,out,limit,struck) {
     if (mode==='pvp' && nativeGame && !byte(nativeGame.game,40)) return;
     const targets=mode==='pvp' ? players.keys() : enemies;
     const {asm,HEAPF32:f}=engine;
     const i=out/4;
     let victim;
     for (const actor of targets) {
-      if (players.get(actor)===flight.seat || !alive(actor)) continue;
+      if (players.get(actor)===flight.seat || struck.has(actor) || !alive(actor)) continue;
       for (const part of list(word(actor,16))) {
         if (!part || !word(part,8) || byte(part,104)) continue;
         const collider=asm.partCollider(part,0);
@@ -788,74 +781,25 @@
     engine.asm.playArmorHit(sound,.46,0);
   }
 
-  function moveSplit(transform,flight,out,dt) {
-    const [x,y,z]=flight.position;
-    if (!flight.looseArrow) {
-      const direction=Math.sign(flight.velocity[0]) || 1;
-      const length=flight.tail ? Math.hypot(flight.tail.x,flight.tail.y) : .75;
-      flight.looseArrow={
-        x,y,angle:flight.heading,vx:direction*1.45,vy:2.2,spin:direction*4.2,
-        contacts:[[0,0],[-length*.5,0],[-length,0]],inverseInertia:2.3
-      };
-    }
-    const arrow=flight.looseArrow;
-    flight.cut.move(arrow,dt,(x,y,endX,endY)=>castPlatform(out,x,y,endX,endY));
-    flight.position=[arrow.x,arrow.y,z];
-    flight.velocity=[arrow.vx,arrow.vy];
-    flight.heading=arrow.angle;
-    positionFlight(transform,flight,out,dt,arrow.angle);
-  }
-
-  function follow(arrow, flight, out, dt) {
-    const {asm,HEAPF32:f}=engine;
-    const transform=asm.transform(arrow,0);
-    if (flight.cut) {
-      const cutDuration=.66;
-      const restDuration=.34;
-      const wasCutting=flight.cutTime<cutDuration;
-      flight.cutTime+=dt;
-      if (wasCutting) {
-        const time=Math.min(1,flight.cutTime/cutDuration);
-        const progress=time*(.78+.22*time);
-        const [cutX,cutY]=flight.cut.advance(progress);
-        const blend=Math.min(1,time/.30);
-        const offset=1-blend*blend*(3-2*blend);
-        const [offsetX,offsetY]=flight.cutOffset;
-        const x=cutX+offsetX*offset, y=cutY+offsetY*offset;
-        const [oldX,oldY,z]=flight.position;
-        flight.position=[x,y,z];
-        flight.velocity=[(x-oldX)/dt,(y-oldY)/dt];
-        positionFlight(transform,flight,out,dt,flight.cutHeading);
-      } else {
-        moveSplit(transform,flight,out,dt);
-      }
-      if (flight.cutTime>=cutDuration+restDuration) {
-        flight.cut.explode(flight.position[0],flight.position[1]);
-        playGoldExplosion();
-        remove(arrow);
-      }
-      return;
-    }
+  function follow(arrow,flight,out,dt,struck) {
     if (!flight.position) startFlight(arrow,flight,out);
     const [x,y,z]=flight.position;
     const [vx,vy]=flight.velocity;
     const dx=vx*dt,dy=(vy-gravity*dt*.5)*dt;
     const platform=castPlatform(out,x,y,x+dx,y+dy);
-    const contact=hitEnemy(flight,x,y,dx,dy,out,platform?.fraction ?? 1);
-    const step=contact?.fraction ?? platform?.fraction ?? 1;
-    flight.position=[x+step*dx,y+step*dy,z];
-    flight.velocity=[vx,vy-gravity*dt*step];
-    positionFlight(transform,flight,out,dt);
-    if (contact) {
-      flight.cutHeading=Math.atan2(dy,dx);
-      flight.cut=melt(contact.victim,out,flight.position,[dx,dy]);
-      flight.cutTime=0;
-      if (flight.cut) {
-        const [cutX,cutY]=flight.cut.advance(0);
-        flight.cutOffset=[flight.position[0]-cutX,flight.position[1]-cutY];
-      } else remove(arrow);
-      return;
+    const limit=platform?.fraction ?? 1;
+
+    // Every enemy along this segment can be cut. Only terrain stops the arrow.
+    let contact;
+    while ((contact=hitEnemy(flight,x,y,dx,dy,out,limit,struck))) {
+      const {victim,fraction}=contact;
+      struck.add(victim);
+      melt(victim,out,[x+fraction*dx,y+fraction*dy,z],[vx,vy-gravity*dt*fraction],dt*fraction);
     }
+
+    flight.position=[x+limit*dx,y+limit*dy,z];
+    flight.velocity=[vx,vy-gravity*dt*limit];
+    positionFlight(engine.asm.transform(arrow,0),flight,out,dt);
     if (platform || belowArena(flight.position,out)) remove(arrow);
   }
 
@@ -953,22 +897,23 @@
   window.updateArchers = () => {
     justNocked.clear();
     updateScore();
-    if (flying.size) {
-      const dt=Math.min(.06,engine.asm.delta(0));
-      if (dt>0) withVector(out => {
-        for (const [arrow,flight] of flying) {
-          if (!word(arrow,8)) {
-            styles.delete(arrow);
-            flying.delete(arrow);
-          } else follow(arrow,flight,out,dt);
-        }
-      },64);
-    }
-    if (window.goldEffectsActive?.()) {
+    const effects=window.goldEffectsActive?.();
+    if (!flying.size && !effects) return;
+    const dt=Math.min(.06,engine.asm.delta(0));
+    if (dt>0 && flying.size) withVector(out=>{
+      const struck=new Set();
+      for (const [arrow,flight] of flying) {
+        if (!word(arrow,8)) {
+          styles.delete(arrow);
+          flying.delete(arrow);
+        } else follow(arrow,flight,out,dt,struck);
+      }
+    },64);
+    if (effects || window.goldEffectsActive?.()) {
       const camera=engine.asm.camera(0);
       if (camera) withVector(out=>{
         const view=effectView(camera,out);
-        window.updateGoldEffects(view,(x,y,endX,endY)=>castPlatform(out,x,y,endX,endY));
+        window.updateGoldEffects(view,(x,y,endX,endY)=>castPlatform(out,x,y,endX,endY),dt);
       },64);
     }
   };

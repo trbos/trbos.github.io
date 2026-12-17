@@ -5,6 +5,7 @@
   const gravity=20;
   const blood=['#80221d','#a82a23','#ca3b2d'];
   const bloodCount=320;
+  const restDuration=.34;
   const cuts=new Set();
   const blasts=[];
   let particles=[];
@@ -108,12 +109,11 @@
     return [left,right].flatMap((points,index)=>{
       if (!points.length) return [];
       const side=index===0 ? -1 : 1;
-      const gap=side*splitGap(cut,1);
       let totalX=0,totalY=0;
       const upper=[],lower=[];
       for (const point of points) {
         const column=Math.floor(point.x/Math.max(1,width/8));
-        [point.x,point.y]=worldOffset(cut,point.x+gap*(1-point.y/height),point.y);
+        [point.x,point.y]=worldOffset(cut,point.x,point.y);
         totalX+=point.x;
         totalY+=point.y;
         upper[column]??=point;
@@ -126,11 +126,10 @@
         const point=points[Math.floor(Math.random()*points.length)];
         return {offset:local(point),color:point.color};
       });
-      const [vx,vy]=sideVelocity(cut,side*2.65,0);
       return [{
         side,centerX,centerY,contacts,samples,
-        x:cut.x+centerX,y:cut.y+centerY,vx,vy:vy+1.05,
-        angle:0,spin:-side*2.8,inverseInertia:1.9
+        x:cut.x+centerX,y:cut.y+centerY,vx:0,vy:0,
+        angle:0,spin:0,inverseInertia:1.9
       }];
     });
   }
@@ -198,10 +197,6 @@
     return [cut.x+x,cut.y+y];
   }
 
-  function splitGap(cut,progress=cut.progress) {
-    return .18*cut.view.scaleX*progress**1.7;
-  }
-
   function splatterHalves(cut) {
     for (const half of cut.halves) {
       for (const {offset,color} of half.samples) {
@@ -221,12 +216,36 @@
       emit(x+(Math.random()-.5)*.08,y+(Math.random()-.5)*.05,vx,vy,
         .010+Math.random()*.015,blood[cut.emitted%blood.length]);
     }
+    const change=progress-cut.progress;
+    for (const half of cut.halves) {
+      const [vx,vy]=sideVelocity(cut,half.side*2.65*change,0);
+      half.vx+=vx;
+      half.vy+=vy;
+      half.spin-=half.side*2.8*change;
+    }
     cut.progress=progress;
-    return cutPoint(cut,progress);
   }
 
-  function explodeCut(cut,x,y) {
+  function moveCut(cut,dt,cast) {
+    const end=cut.duration+restDuration;
+    const elapsed=Math.min(end,cut.elapsed+dt);
+    const step=elapsed-Math.max(0,cut.elapsed);
+    cut.elapsed=elapsed;
+    if (step<=0) return;
+    const progress=Math.min(1,elapsed/cut.duration);
+    if (progress>cut.progress) advanceCut(cut,progress);
+    for (const half of cut.halves) moveSolid(half,step,cast);
+    if (elapsed===end) explodeCut(cut);
+  }
+
+  function explodeCut(cut) {
     cuts.delete(cut);
+    cut.onExplode();
+    let [x,y]=cutPoint(cut,1);
+    for (const half of cut.halves) {
+      x+=(half.x-cut.x-half.centerX)/cut.halves.length;
+      y+=(half.y-cut.y-half.centerY)/cut.halves.length;
+    }
     const burstY=y+.12;
     blasts.push({x,y:burstY,age:0});
     for (let i=0;i<168;i++) {
@@ -264,54 +283,24 @@
     return blend.canvas;
   }
 
-  function drawHalf(cut,side,depth,image) {
-    const edge=side<0 ? 0 : cut.image.width;
-    const seam=cut.seam;
-    const shift=side*splitGap(cut);
-    // A single subpixel clip keeps each edge straight. The shear opens
-    // the gold above the cut while staying pinned to the blade.
-    context.transform(1,0,-shift/depth,1,shift,0);
-    context.beginPath();
-    context.moveTo(edge,0);
-    context.lineTo(seam,0);
-    context.lineTo(seam,depth);
-    context.lineTo(edge,depth);
-    context.closePath();
-    context.clip();
-    context.drawImage(image,0,0);
-  }
-
   function drawCut(cut,view,screenX,screenY) {
-    const {width,height}=cut.image;
-    const depth=cutDepth(cut,cut.progress);
-    if (cut.progress===1) {
-      for (const half of cut.halves) {
-        context.save();
-        context.translate(screenX(half.x),screenY(half.y));
-        context.scale(view.scaleX,view.scaleY);
-        context.rotate(-half.angle);
-        context.translate(-half.centerX,half.centerY);
-        context.scale(1/cut.view.scaleX,1/cut.view.scaleY);
-        context.rotate(cut.angle);
-        drawHalf(cut,half.side,height,cut.image);
-        context.restore();
-      }
-      return;
+    const image=cut.progress===1 ? cut.image : cut.progress>0 ? fadeToGold(cut) : cut.original;
+    for (const half of cut.halves) {
+      context.save();
+      context.translate(screenX(half.x),screenY(half.y));
+      context.scale(view.scaleX,view.scaleY);
+      context.rotate(-half.angle);
+      context.translate(-half.centerX,half.centerY);
+      context.scale(1/cut.view.scaleX,1/cut.view.scaleY);
+      context.rotate(cut.angle);
+      const left=half.side<0 ? 0 : cut.seam;
+      const right=half.side<0 ? cut.seam : image.width;
+      context.beginPath();
+      context.rect(left,0,right-left,image.height);
+      context.clip();
+      context.drawImage(image,0,0);
+      context.restore();
     }
-    context.save();
-    context.translate(screenX(cut.x),screenY(cut.y));
-    context.scale(view.scaleX/cut.view.scaleX,view.scaleY/cut.view.scaleY);
-    context.rotate(cut.angle);
-    const splitImage=cut.progress>0 ? fadeToGold(cut) : cut.original;
-    context.drawImage(splitImage,0,depth,width,height-depth,0,depth,width,height-depth);
-    if (depth>0) {
-      for (const {side} of cut.halves) {
-        context.save();
-        drawHalf(cut,side,depth,splitImage);
-        context.restore();
-      }
-    }
-    context.restore();
   }
 
   function drawBlasts(dt,view,screenX,screenY) {
@@ -375,7 +364,8 @@
     removeLayer();
   };
   window.goldEffectsActive=()=>Boolean(layer);
-  window.updateGoldEffects=(view,cast,now=performance.now())=>{
+  window.updateGoldEffects=(view,cast,step)=>{
+    const now=performance.now();
     const dt=lastFrame===undefined ? 0 : Math.min(.055,Math.max(0,(now-lastFrame)/1000));
     lastFrame=now;
     if (layer.width!==game.width) layer.width=game.width;
@@ -383,7 +373,10 @@
     const screenX=x=>view.x+x*view.scaleX;
     const screenY=y=>layer.height-view.y-y*view.scaleY;
     context.clearRect(0,0,layer.width,layer.height);
-    for (const cut of cuts) drawCut(cut,view,screenX,screenY);
+    for (const cut of cuts) {
+      if (step>0) moveCut(cut,step,cast);
+      if (cuts.has(cut)) drawCut(cut,view,screenX,screenY);
+    }
     particles=particles.filter(particle=>{
       if (dt>0) moveParticle(particle,dt,cast);
       const y=screenY(particle.y);
@@ -400,7 +393,7 @@
   };
 
   window.meltArcher=shot=>{
-    const {impact,direction,view}=shot;
+    const {impact,direction,view,speed,delay,onExplode}=shot;
     const angle=Math.atan2(direction[1],direction[0])-Math.PI/2;
     const capture=goldImprint(shot,angle);
     if (!capture) return;
@@ -416,7 +409,8 @@
     const cut={
       ...imprint,view,angle,origin,spreadRadius,seam,start,
       x:(screenX-view.x)/view.scaleX,y:(game.height-screenY-view.y)/view.scaleY,
-      progress:0,emitted:0,
+      progress:0,emitted:0,elapsed:-delay,onExplode,
+      duration:Math.hypot(...worldOffset({angle,view},0,image.height-start))/Math.max(.5,speed),
       tint:makeCanvas(image.width,image.height).getContext('2d'),
       blend:makeCanvas(image.width,image.height).getContext('2d')
     };
@@ -430,13 +424,6 @@
       document.body.append(layer);
       context=layer.getContext('2d');
     }
-    return {
-      advance:progress=>advanceCut(cut,progress),
-      move:(arrow,dt,cast)=>{
-        for (const half of cut.halves) moveSolid(half,dt,cast);
-        moveSolid(arrow,dt,cast);
-      },
-      explode:(x,y)=>explodeCut(cut,x,y)
-    };
+    return true;
   };
 })();
