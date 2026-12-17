@@ -27,7 +27,17 @@
       const body = offset + size.length;
       const call = [0x41,kind,0x20,0, ...(arg === undefined ? [0x41,0] : [0x20,arg]),
         0x41,...leb(slot),0x11,2,0];
+      if (kind===31) {
+        // Wire the native second slot even on a fresh save. The adapter can
+        // then expose it for a grant without reinitializing the HUD.
+        call.push(0x20,1,0x41,2,0x20,1,0x41,2,0x4e,0x1b,0x21,1);
+      }
       let extra = call.length;
+      if (kind===31) {
+        const after=[0x41,32,0x20,0,0x41,0,0x41,...leb(slot),0x11,2,0];
+        changes.push([body+length-1,0,after]);
+        extra+=after.length;
+      }
       // Restore granted stamina after the current input has been processed,
       // before Unity renders its meter. The four updates end in a single exit.
       if (kind===1 || kind===2) {
@@ -66,12 +76,26 @@
     listen(17291593,1723,3,21);
     listen(17287915,958,3,22);
     listen(2525421,4654,5,23);
-    listen(17271513,122,1,24);
     listen(3460116,290,3,25);
     listen(17256802,67,1,26);
 
     // GunArrow.Start initializes the muzzle and the normal on-impact sequence.
     listen(17226524,324,3,27);
+
+    // ArrowSlots.Init exposes the native HUD when the rule grants a slot.
+    listen(10797625,895,3,31,1);
+
+    // Limit keyboard and swipe switching to the currently enabled native slots.
+    const slotCount=[0x20,0,0x28,2,44];
+    const eligible=index=>[...slotCount,0x41,index,0x4e,0x71];
+    const lastSlot=[...slotCount,0x41,1,0x6b];
+    changes.push(
+      [17271959,1,leb(123+2*eligible(2).length)],
+      [17271992,0,eligible(2)],[17272012,0,eligible(3)],
+      [17271636,1,leb(63+2*(lastSlot.length-2))],
+      [17271655,2,lastSlot],[17271659,2,lastSlot]
+    );
+    growth+=2*eligible(2).length+1+2*(lastSlot.length-2);
 
     // Remove the seven-second Arrow.Fire expiry. The native arena still cleans
     // up its own projectiles when they leave the world or the round ends.
@@ -86,6 +110,7 @@
     // Expose only the existing Unity methods used by the game adapter.
     const methods = {
       transform:522, gameObject:566, position:631, camera:12369, project:6324,
+      setParent:2179, persistObject:6059,
       typeOf:10850, components:2774, rendererEnabled:2446, initButton:21216,
       activeSelf:7835, setActive:837,
       refill:21144, localPosition:1217, setLocalPosition:1867, changeStamina:49341,
@@ -95,6 +120,7 @@
       soloPick:48846, coopPick:48830, pvpPick:48824,
       cloneInto:18613, destroy:928, moveSibling:18592, siblingIndex:18591,
       layout:9152, cloneString:38204, setText:23524, fontSize:23510,
+      equipCurrentSlot:21207, equipSlot:48847, imageColor:13458, setToggle:3868,
       alignText:3870, overflowText:4439, graphicColor:23751, raycastTarget:23749,
       anchorsMin:1965, setAnchorsMin:1964, anchorsMax:2409, setAnchorsMax:1681,
       pivot:1759, setPivot:2408, anchored:911, setAnchored:1218,

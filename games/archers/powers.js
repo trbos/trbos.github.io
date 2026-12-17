@@ -10,10 +10,10 @@
   const enemies = new Set(), flying = new Map();
   const arrowScale=.72;
   const gravity=5;
-  const parked=new Set(), activeRains=new Set(), spentRains=new Set();
+  const activeRains=new Set(), spentRains=new Set();
   const radiansToDegrees=180/Math.PI;
   let options = [], mode = '', engine, staminaActor, reloadActor, reloadInput, reloadKeyboard, nativeGame;
-  let progress={};
+  let progress={}, soloGodSlot, soloSlots;
   const applied={};
   const word = (p, offset) => engine.HEAPU32[(p+offset) >>> 2];
   const byte = (p, offset) => engine.HEAPU8[p+offset];
@@ -34,11 +34,12 @@
 
   function setMode(next) {
     if (mode === next) return;
-    for (const arrow of [...flying.keys(),...parked]) remove(arrow);
+    for (const arrow of flying.keys()) remove(arrow);
     progress={};
     for (const arrow of styles.keys()) restoreStyle(arrow);
     players.clear(); bows.clear(); regularArrows.clear(); enemies.clear();
     selected.fill(false);
+    if (next!=='single') soloGodSlot=soloSlots=undefined;
     activeRains.clear();spentRains.clear();
     justNocked.clear();
     mode = next;
@@ -47,10 +48,12 @@
   }
 
   function startGame(m,game,kind) {
-    if (nativeGame?.game!==game) {
-      for (const arrow of [...flying.keys(),...parked]) remove(arrow);
-    }
     engine=m;
+    if (nativeGame?.game!==game) {
+      const rounds=word(word(2815904,0),92);
+      const nextRound=kind==='pvp' && nativeGame?.kind==='pvp' && rounds && word(rounds,24)>1;
+      if (!nextRound) for (const arrow of flying.keys()) remove(arrow);
+    }
     nativeGame={game,kind};
   }
   on(20,(m,g)=>startGame(m,g,'single'));
@@ -128,7 +131,7 @@
     if (grant && !menu.row) menu.row=createGodRow(menu);
     const row=menu.row;
     if (!row) return;
-    const equipped=grant && selected[target];
+    const equipped=grant && (mode==='single' && soloGodSlot ? selectedGodSlot() : selected[target]);
     if (row.highlighted!==equipped) {
       if (equipped) {
         if (mode==='pvp') {
@@ -246,6 +249,113 @@
     }
   }
 
+  // Solo has three native loadout slots. Equip God Arrow in the current one
+  // without writing its temporary default-arrow backing ID to PlayerPrefs.
+  function selectedGodSlot() {
+    return soloGodSlot && word(soloGodSlot.slots,36)===soloGodSlot.index;
+  }
+
+  function chooseSlot(slots,index) {
+    engine.asm.setToggle(word(word(slots,24),16+index*4),1,0);
+  }
+
+  function equipGodSlot(menu) {
+    const slots=word(menu.picker,20);
+    if (!slots || !word(slots,32)) return false;
+    syncSlotCapacity();
+    if (soloSlots?.slots===slots && soloSlots.count===1) {
+      if (soloGodSlot && !selectedGodSlot()) chooseSlot(slots,1);
+      return Boolean(soloGodSlot);
+    }
+    return setGodSlot(slots,word(slots,36));
+  }
+
+  function setGodSlot(slots,index) {
+    const image=word(word(slots,28),16+index*4);
+    if (index>=word(slots,44) || !image || !word(image,8)) return false;
+    if (soloGodSlot?.slots===slots && soloGodSlot.index===index) return true;
+    releaseGodSlot(true);
+    const {asm,HEAPF32:f}=engine;
+    const original=word(word(slots,32),16+index*4);
+    const color=withVector(out=>{
+      asm.imageColor(out,image,0);
+      const color=f.slice(out/4,out/4+4);
+      f.set([1,.74,.24,1],out/4);
+      asm.graphicColor(image,out,0);
+      return color;
+    });
+    soloGodSlot={slots,index,image,original,color};
+    if (selectedGodSlot()) asm.equipCurrentSlot(slots,0,0,0);
+    else asm.equipSlot(slots,0,index,0,0);
+    return true;
+  }
+
+  function releaseGodSlot(restoreArrow) {
+    if (!soloGodSlot) return;
+    const wasSelected=selectedGodSlot();
+    const {slots,index,image,original,color}=soloGodSlot;
+    soloGodSlot=undefined;
+    if (!word(image,8)) return;
+    const {asm,HEAPF32:f}=engine;
+    if (restoreArrow) {
+      if (wasSelected) asm.equipCurrentSlot(slots,original,0,0);
+      else asm.equipSlot(slots,original,index,0,0);
+    }
+    withVector(out=>{
+      f.set(color,out/4);
+      asm.graphicColor(image,out,0);
+    });
+  }
+
+  function syncSlotCapacity() {
+    if (!soloSlots || soloSlots.count!==1) return;
+    const {slots}=soloSlots;
+    const enabled=active(0,'god');
+    if (enabled===soloSlots.expanded || !word(slots,8)) return;
+    const {asm,HEAPU32}=engine;
+    if (!enabled && word(slots,36)===1) chooseSlot(slots,0);
+    if (!enabled) releaseGodSlot(true);
+    soloSlots.expanded=enabled;
+    HEAPU32[(slots+44)/4]=enabled ? 2 : 1;
+    for (const offset of [24,28]) {
+      const items=word(slots,offset);
+      for (const index of [0,1]) {
+        const item=word(items,16+index*4);
+        asm.setActive(asm.gameObject(item,0),Number(enabled),0);
+      }
+    }
+    const swipe=word(slots,16);
+    if (swipe) asm.setActive(asm.gameObject(swipe,0),Number(enabled),0);
+    if (enabled) setGodSlot(slots,1);
+  }
+
+  on(31,(m,slots,count)=>{
+    engine=m;
+    if (soloGodSlot?.slots===slots) releaseGodSlot(false);
+    soloSlots={slots,count,expanded:true};
+  });
+  on(32,()=>syncSlotCapacity());
+
+  function pickRegularSolo(picker) {
+    const slots=word(picker,20);
+    if (soloGodSlot?.slots===slots && selectedGodSlot()) {
+      if (soloSlots?.slots===slots && soloSlots.count===1) chooseSlot(slots,0);
+      else releaseGodSlot(false);
+    }
+    selected[0]=false;
+    for (const [actor,seat] of players) if (seat===0) regularArrows.delete(actor);
+  }
+  function clearGodSelection(seat) {
+    selected[seat]=false;
+    for (const [actor,player] of players) if (player===seat) regularArrows.delete(actor);
+    for (const [index,menu] of pickers) {
+      if (menuSeat(index,menu)!==seat || !menu.row) continue;
+      // The native handler applies its own highlight after this callback.
+      menu.row.previous=0;
+      syncGodRow(index,menu);
+    }
+  }
+
   // Unity subscribes click handlers only for buttons unlocked at menu creation.
   // Send clicks on the additional, temporarily available buttons to the same
   // picker. Keep its real score so borrowed selections are not saved.
@@ -254,20 +364,15 @@
       const target=menuSeat(seat,menu);
       if (menu.row && word(menu.row.button,16)===control) {
         if (active(target,'god')) {
-          selected[target]=true;
+          selected[target]=mode!=='single' || !equipGodSlot(menu);
           syncGodRow(seat,menu);
         }
         return;
       }
       const button=list(word(menu.listView,16)).find(b=>b && word(b,16)===control);
       if (!button || !byte(button,152)) continue;
-      if (selected[target]) {
-        selected[target]=false;
-        for (const [actor,player] of players) {
-          if (player===target) regularArrows.delete(actor);
-        }
-        syncGodRow(seat,menu);
-      }
+      if (mode==='single') pickRegularSolo(menu.picker);
+      else if (selected[target]) clearGodSelection(target);
       if (!menu.enabled || word(word(button,20),20)<=menu.score || byte(button,140)) return;
       const choose=mode==='coop' ? m.asm.coopPick : mode==='pvp' ? m.asm.pvpPick : m.asm.soloPick;
       choose(menu.picker,button,0);
@@ -276,12 +381,6 @@
   }
   on(12,(m,control,event)=>{if (engine && !word(event,268)) pick(m,control);});
   on(13,pick);
-
-  on(24,()=>{
-    if (mode!=='single' || !selected[0]) return;
-    selected[0]=false;
-    for (const [actor,seat] of players) if (seat===0) regularArrows.delete(actor);
-  });
 
   function update(m,input,keyboard) {
     engine = m;
@@ -296,6 +395,10 @@
     const bow = word(actor,28);
     players.set(actor,seat);
     if (bow) bows.set(bow,actor);
+    if (mode==='single') {
+      syncSlotCapacity();
+      if (!active(0,'god')) releaseGodSlot(true);
+    }
     updatePicker(seat);
     updateAmmo(actor,bow,seat);
     if (!options[seat] || byte(actor,92)) return;
@@ -389,7 +492,8 @@
   function isGodArrow(actor,arrow) {
     const override=regularArrows.get(actor);
     const seat=players.get(actor);
-    return override && active(seat,'god') && selected[seat] && word(arrow,16)===0;
+    if (!active(seat,'god') || word(arrow,16)!==0) return false;
+    return (mode==='single' && selectedGodSlot()) || (override && selected[seat]);
   }
 
   // Use the renderer type already loaded by the native game.
@@ -447,7 +551,7 @@
     if (active(players.get(actor),'reload')) chargeBow(bow);
     if (isGodArrow(actor,arrow)) {
       tintArrow(actor,arrow);
-      flying.set(arrow,{actor,elapsed:0});
+      flying.set(arrow,{seat:players.get(actor),elapsed:0});
     } else {
       restoreStyle(arrow);
     }
@@ -455,12 +559,11 @@
   on(6, (m,arrow) => {
     styles.delete(arrow);
     flying.delete(arrow);
-    parked.delete(arrow);
     gunReady.delete(arrow);
     justNocked.delete(arrow);
   });
   on(27, (m,arrow) => gunReady.add(arrow));
-  window.retainGodArrow=arrow=>flying.has(arrow) || parked.has(arrow);
+  window.retainGodArrow=arrow=>flying.has(arrow);
   on(25,(m,arrow)=>{
     if (activeRains.delete(arrow)) spentRains.add(arrow);
   });
@@ -513,32 +616,37 @@
   function follow(arrow, flight, out, dt) {
     const {asm,HEAPF32:f}=engine;
     const targets=mode==='pvp' ? players : enemies;
-    if (!targets.has(flight.target) || !alive(flight.target)) {
-      flight.target=Array.from(targets.keys()).find(p=>p!==flight.actor && alive(p));
+    if (mode==='pvp' && nativeGame && !byte(nativeGame.game,40)) {
+      flight.target=undefined;
+    } else if (!targets.has(flight.target) || !alive(flight.target)) {
+      flight.target=Array.from(targets.keys()).find(p=>players.get(p)!==flight.seat && alive(p));
     }
     const transform=asm.transform(arrow,0);
     const index=out/4;
     if (!flight.position) startFlight(arrow,flight,out);
     flight.elapsed+=dt;
-    if (!flight.target && (flight.waiting || flight.elapsed>.8)) return;
     const [x,y,z]=flight.position;
     let [vx,vy]=flight.velocity;
     const target=flight.target && word(word(flight.target,16),20);
     let dx,dy;
+    let headingTarget;
     if (target && word(target,8)) {
       asm.position(out,asm.transform(target,0),0);
       dx=f[index]-x;
       dy=f[index+1]-y;
-      const distance=Math.hypot(dx,dy);
+      headingTarget=Math.atan2(dy,dx);
+    } else {
+      headingTarget=arenaHeading(flight.position,vx,vy,out);
+    }
+    if (headingTarget!==undefined) {
       const heading=Math.atan2(vy,vx);
-      const correction=Math.atan2(dy,dx)-heading;
+      const correction=headingTarget-heading;
       const error=Math.atan2(Math.sin(correction),Math.cos(correction));
-      // The shot starts at the bow's angle. Guidance builds over the first
-      // fraction of a second, and each update limits how far it can turn.
+      const distance=dx===undefined ? Infinity : Math.hypot(dx,dy);
       const steering=Math.min(1,flight.elapsed/.16);
       const turn=Math.min(6,3.6+1.4/Math.max(.5,distance))*dt*steering;
       const guided=heading+Math.max(-turn,Math.min(turn,error));
-      const pace=Math.max(5,Math.min(flight.launchSpeed,distance*6));
+      const pace=dx===undefined ? 12 : Math.max(5,Math.min(flight.launchSpeed,distance*6));
       const braking=1-.5*Math.abs(error)/Math.PI;
       const speed=Math.hypot(vx,vy)+(pace*braking-Math.hypot(vx,vy))*Math.min(1,dt*5);
       vx=Math.cos(guided)*speed;
@@ -554,30 +662,27 @@
         flight.velocity=[vx,vy];
         positionFlight(transform,flight,out);
         melt(flight.target,arrow,out);
-        flying.delete(arrow);
-        parked.add(arrow);
+        remove(arrow);
         return;
       }
     }
-    const next=[x+stepX,y+stepY,z];
-    if (!flight.target && !insideArena(next,out)) {
-      flight.waiting=true;
-      return;
-    }
-    flight.waiting=false;
-    flight.position=next;
+    flight.position=[x+stepX,y+stepY,z];
     flight.velocity=[vx,vy];
     positionFlight(transform,flight,out);
   }
 
-  function insideArena(position,out) {
+  function arenaHeading(position,vx,vy,out) {
     const {asm,HEAPF32:f}=engine;
     const camera=asm.camera(0);
-    if (!camera) return true;
+    if (!camera) return;
     f.set(position,out/4);
     asm.project(out+16,camera,out,0);
-    const [x,y]=f.subarray(out/4+4,out/4+6);
-    return x>=0 && x<=canvas.width && y>=0 && y<=canvas.height;
+    const x=f[out/4+4]/canvas.width, y=f[out/4+5]/canvas.height;
+    const outside=x<.07 || x>.93 || y<.1 || y>.9;
+    const leaving=(x<.24 && vx<0) || (x>.76 && vx>0) || (y<.25 && vy<0) || (y>.8 && vy>0);
+    if (!outside && !leaving) return;
+    asm.position(out,asm.transform(camera,0),0);
+    return Math.atan2(f[out/4+1]-position[1],f[out/4]-position[0]);
   }
 
   function startFlight(arrow,flight,out) {
@@ -600,10 +705,16 @@
       const tailBody=word(tail,16);
       if (tailBody) asm.simulate(tailBody,0,0);
       const tailTransform=asm.transform(tail,0);
+      if (mode==='pvp' && asm.getParent(tailTransform,0)!==transform) asm.setParent(tailTransform,transform,0);
       asm.position(out,tailTransform,0);
       flight.tail={component:tail,x:(f[index]-x)*arrowScale,y:(f[index+1]-y)*arrowScale,z:f[index+2]};
       asm.getAngles(out,tailTransform,0);
       flight.tail.angle=f[index+2];
+    }
+    if (mode==='pvp') {
+      if (asm.getParent(transform,0)) asm.setParent(transform,0,0);
+      asm.persistObject(asm.gameObject(arrow,0),0);
+      flight.persistent=true;
     }
     flight.direction=flight.tail ? Math.atan2(-flight.tail.y,-flight.tail.x) : 0;
     const launchSpeed=Math.hypot(vx,vy);
@@ -646,10 +757,13 @@
     asm.setAngles(tailTransform,out,0);
   }
   function remove(arrow) {
+    const flight=flying.get(arrow);
     flying.delete(arrow);
-    parked.delete(arrow);
     restoreStyle(arrow);
-    if (word(arrow,8)) engine.asm.removeArrow(arrow,0);
+    if (!word(arrow,8)) return;
+    const {asm}=engine;
+    asm.removeArrow(arrow,0);
+    if (flight?.persistent) asm.destroy(asm.gameObject(arrow,0),0);
   }
   window.updateArchers = () => {
     justNocked.clear();

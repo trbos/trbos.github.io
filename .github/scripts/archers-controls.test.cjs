@@ -70,7 +70,7 @@ function gameFixture(mode) {
       project:(out,c,p)=>{f[out/4]=f[p/4]+75;f[out/4+1]=f[p/4+1]+50;},
       defeat:target=>hits.push(target),changeStamina:(p,d)=>{f[(p+140)/4]+=d;},
       delta:()=>.04,removeArrow(){},setPosition:(p,out)=>positions.push(Array.from(f.slice(out/4,out/4+2))),simulate(){},initBow(){},getAngles(){},setAngles(){},getScale(){},setScale(){},
-      getParent:()=>716,siblingIndex:()=>0,moveSibling(){},cloneString:()=>720,
+      getParent:()=>716,setParent(){},persistObject(){},destroy(){},siblingIndex:()=>0,moveSibling(){},cloneString:()=>720,
       cloneInto:ptr=>ptr===256 ? 768 : 880,anchorsMin(){},setAnchorsMin(){},
       anchorsMax(){},setAnchorsMax(){},pivot(){},setPivot(){},anchored(){},
       setAnchored(){},sizeDelta(){},setSizeDelta(){},rect(){},fontSize(){},graphicColor(){},
@@ -131,6 +131,7 @@ test('a grant exposes a separate God Arrow choice, and revoking restores the ori
   assert.ok(game.positions[0][0]>0 && game.positions[0][0]<2);
   for(let i=0;i<35;i++)game.frame();
   assert.deepEqual(game.hits,[first]);
+  assert.equal(game.retains(second+700),false);
   game.grant([]);game.tick();
   assert.deepEqual(game.rows,[1,0]);
   assert.equal(game.ammo(second),384);
@@ -146,7 +147,7 @@ test('a co-op shot waits for a live enemy and never targets the other player',()
   assert.ok(game.positions.at(-1)[0]<25);
   const visible=game.positions.length;
   game.frame();
-  assert.equal(game.positions.length,visible);
+  assert.ok(game.positions.length>visible);
   game.bot();for(let i=0;i<130;i++)game.frame();
   assert.deepEqual(game.hits,[bot]);
 });
