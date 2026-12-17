@@ -3,8 +3,8 @@
   const game = document.getElementById('game');
   const gold = '#eab537';
   const blood = ['#751616','#a3211c','#c73327'];
-  const duration = 1140;
-  const melts = [];
+  const gravity = 3.7;
+  let melts = [];
   const limbs = [[1,2,3,4],[4,5,6],[4,7,8],[1,9,10],[1,11,12]];
   let layer, context;
 
@@ -13,36 +13,40 @@
     const x = center*layer.width;
     const floor = (1-foot)*layer.height;
     const scale = size*layer.height;
+    const bottom = (layer.height-floor)/scale;
+    let falling = false;
 
     context.save();
     context.translate(x,floor);
     context.scale(scale,scale);
     for (const particle of particles) {
-      if (!particle.body && elapsed<particle.delay) continue;
+      if (!particle.body && elapsed<particle.delay) {
+        falling=true;
+        continue;
+      }
       const age=Math.max(0,(elapsed-particle.delay)/1000);
-      if (age>=particle.life) continue;
-      const y=particle.y+particle.vy*age+3.7*age*age;
-      if (y>.24) continue;
-      context.globalAlpha=Math.min(1,(particle.life-age)*7,(.24-y)*8);
+      const y=particle.y+particle.vy*age+gravity*age*age;
+      if (y-particle.radius>bottom && particle.vy+2*gravity*age>=0) continue;
+      falling=true;
       context.fillStyle=particle.color;
       context.beginPath();
       context.arc(particle.x+particle.vx*age,y,particle.radius,0,2*Math.PI);
       context.fill();
     }
     context.restore();
+    return falling;
   }
 
   function frame(now) {
-    while (melts.length && now-melts[0].start>=duration) melts.shift();
+    if (layer.width!==game.width) layer.width=game.width;
+    if (layer.height!==game.height) layer.height=game.height;
+    context.clearRect(0,0,layer.width,layer.height);
+    melts=melts.filter(melt=>drawMelt(melt,now));
     if (!melts.length) {
       layer.remove();
       layer = context = null;
       return;
     }
-    if (layer.width!==game.width) layer.width=game.width;
-    if (layer.height!==game.height) layer.height=game.height;
-    context.clearRect(0,0,layer.width,layer.height);
-    for (const melt of melts) drawMelt(melt,now);
     requestAnimationFrame(frame);
   }
 
@@ -76,8 +80,7 @@
     return dots.map(([x,y])=>({
       body:true,x,y,color:gold,radius:.011+Math.random()*.014,
       delay:35+Math.min(120,-y*105)+Math.random()*150,
-      vx:(Math.random()-.5)*.66,vy:Math.random()*.28,
-      life:.43+Math.random()*.25
+      vx:(Math.random()-.5)*.66,vy:Math.random()*.28
     }));
   }
 
@@ -96,7 +99,7 @@
       particles.push({
         x,y,color:blood[i%blood.length],radius:.009+Math.random()*.014,
         delay:Math.random()*105,vx:(Math.random()-.5)*2.45,
-        vy:.45-Math.random()*1.7,life:.27+Math.random()*.37
+        vy:.45-Math.random()*1.7
       });
     }
     melts.push({foot:floor/game.height,size:size/game.height,center:x/game.width,particles,start:performance.now()});
