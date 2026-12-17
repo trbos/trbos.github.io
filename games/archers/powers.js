@@ -7,6 +7,7 @@
   const gunReady = new Set(), justNocked = new Set();
   const canvas = document.getElementById('game');
   const selected = [false, false];
+  const soloLoadout={arrows:new Map(),selected:0,god:undefined};
   const enemies = new Set(), flying = new Map();
   const arrowScale=.72;
   const gravity=5;
@@ -345,9 +346,29 @@
   on(31,(m,slots,count)=>{
     engine=m;
     if (soloGodSlot?.slots===slots) releaseGodSlot(false);
-    soloSlots={slots,count,expanded:true};
+    soloSlots={slots,count,expanded:true,restored:false};
   });
   on(32,()=>syncSlotCapacity());
+
+  function restoreSoloLoadout() {
+    const menu=pickers.get(0);
+    if (!soloSlots || soloSlots.restored || !menu) return;
+    const {slots}=soloSlots;
+    if (word(menu.picker,20)!==slots || !word(slots,32)) return;
+    const count=word(slots,44);
+    const buttons=list(word(menu.listView,16));
+    const {asm}=engine;
+    for (const [index,id] of soloLoadout.arrows) {
+      if (index>=soloSlots.count) continue;
+      const button=buttons.find(button=>button && word(word(button,20),16)===id);
+      if (!button || (word(word(button,20),20)>menu.score && !active(0,'arrows'))) continue;
+      if (index===word(slots,36)) asm.equipCurrentSlot(slots,id,0,0);
+      else asm.equipSlot(slots,id,index,0,0);
+    }
+    if (active(0,'god') && soloLoadout.god<count) setGodSlot(slots,soloLoadout.god);
+    if (soloLoadout.selected<count && soloLoadout.selected!==word(slots,36)) chooseSlot(slots,soloLoadout.selected);
+    soloSlots.restored=true;
+  }
 
   function pickRegularSolo(picker) {
     const slots=word(picker,20);
@@ -378,13 +399,22 @@
       if (menu.row && word(menu.row.button,16)===control) {
         if (active(target,'god')) {
           selected[target]=mode!=='single' || !equipGodSlot(menu);
+          if (mode==='single' && soloGodSlot) soloLoadout.god=soloGodSlot.index;
           syncGodRow(seat,menu);
         }
         return;
       }
       const button=list(word(menu.listView,16)).find(b=>b && word(b,16)===control);
       if (!button || !byte(button,152)) continue;
-      if (mode==='single') pickRegularSolo(menu.picker);
+      if (mode==='single') {
+        pickRegularSolo(menu.picker);
+        const slots=word(menu.picker,20);
+        if (soloSlots?.slots===slots && (menu.enabled || !byte(button,140))) {
+          const index=word(slots,36);
+          soloLoadout.arrows.set(index,word(word(button,20),16));
+          if (soloLoadout.god===index && !soloGodSlot) soloLoadout.god=undefined;
+        }
+      }
       else if (selected[target]) clearGodSelection(target);
       if (!menu.enabled || word(word(button,20),20)<=menu.score || byte(button,140)) return;
       const choose=mode==='coop' ? m.asm.coopPick : mode==='pvp' ? m.asm.pvpPick : m.asm.soloPick;
@@ -410,6 +440,8 @@
     if (bow) bows.set(bow,actor);
     if (mode==='single') {
       syncSlotCapacity();
+      restoreSoloLoadout();
+      if (soloSlots?.restored && !byte(actor,92)) soloLoadout.selected=word(soloSlots.slots,36);
       if (!active(0,'god')) releaseGodSlot(true);
     }
     updatePicker(seat);
@@ -564,7 +596,7 @@
     if (active(players.get(actor),'reload')) chargeBow(bow);
     if (isGodArrow(actor,arrow)) {
       tintArrow(actor,arrow);
-      flying.set(arrow,{seat:players.get(actor),elapsed:0});
+      flying.set(arrow,{seat:players.get(actor)});
     } else {
       restoreStyle(arrow);
     }
@@ -661,25 +693,28 @@
     return {points,triangles};
   }
 
-  function melt(victim,out) {
+  function melt(victim,out,position,velocity) {
     let cut;
-    const {asm}=engine;
+    const {asm,HEAPF32:f}=engine;
     const camera=asm.camera(0);
     if (camera && window.meltArcher) {
-      const parts=list(word(victim,16));
-      const head=project(parts[0],camera,out);
-      const pelvis=project(parts[4],camera,out);
-      if (head && pelvis) {
-        const bow=word(victim,28);
-        const helmet=word(victim,68);
-        const arrow=byte(victim,93) && word(bow,40);
-        const gear=[victim,bow,helmet,arrow].filter(part=>part && word(part,8));
-        const renderers=new Set(gear.flatMap(part=>sprites(victim,part)));
-        const meshes=Array.from(renderers,sprite=>sprite && spriteMesh(sprite,camera,out)).filter(Boolean);
-        const string=word(bow,16);
-        const line=[20,24,28].map(offset=>project(word(string,offset),camera,out)).filter(Boolean);
-        const view=effectView(camera,out);
-        cut=window.meltArcher({head,pelvis,meshes,line,view});
+      const bow=word(victim,28);
+      const helmet=word(victim,68);
+      const arrow=byte(victim,93) && word(bow,40);
+      const gear=[victim,bow,helmet,arrow].filter(part=>part && word(part,8));
+      const renderers=new Set(gear.flatMap(part=>sprites(victim,part)));
+      const meshes=Array.from(renderers,sprite=>sprite && spriteMesh(sprite,camera,out)).filter(Boolean);
+      const string=word(bow,16);
+      const line=[20,24,28].map(offset=>project(word(string,offset),camera,out)).filter(Boolean);
+      const view=effectView(camera,out);
+      f.set(position,out/4);
+      asm.project(out+16,camera,out,0);
+      cut=window.meltArcher({
+        impact:[f[out/4+4],canvas.height-f[out/4+5]],
+        direction:[velocity[0]*view.scaleX,-velocity[1]*view.scaleY],
+        meshes,line,view
+      });
+      if (cut) {
         for (const sprite of renderers) {
           if (sprite && word(sprite,8)) asm.rendererEnabled(sprite,0,0);
         }
@@ -689,6 +724,45 @@
     }
     asm.defeat(victim,0,0);
     return cut;
+  }
+
+  function enterBounds(x,y,dx,dy,cx,cy,rx,ry,limit) {
+    let enter=0, exit=limit;
+    for (const [start,step,center,radius] of [[x,dx,cx,rx],[y,dy,cy,ry]]) {
+      if (Math.abs(step)<.00001) {
+        if (Math.abs(start-center)>radius) return;
+        continue;
+      }
+      const a=(center-radius-start)/step, b=(center+radius-start)/step;
+      enter=Math.max(enter,Math.min(a,b));
+      exit=Math.min(exit,Math.max(a,b));
+      if (exit<enter) return;
+    }
+    return enter;
+  }
+
+  function hitEnemy(flight,x,y,dx,dy,out,limit) {
+    if (mode==='pvp' && nativeGame && !byte(nativeGame.game,40)) return;
+    const targets=mode==='pvp' ? players.keys() : enemies;
+    const {asm,HEAPF32:f}=engine;
+    const i=out/4;
+    let victim;
+    for (const actor of targets) {
+      if (players.get(actor)===flight.seat || !alive(actor)) continue;
+      for (const part of list(word(actor,16))) {
+        if (!part || !word(part,8) || byte(part,104)) continue;
+        const collider=asm.partCollider(part,0);
+        if (!collider || !word(collider,8)) continue;
+        asm.colliderBounds(out,collider,0);
+        if (f[i+3]<=0 || f[i+4]<=0) continue;
+        const contact=enterBounds(x,y,dx,dy,f[i],f[i+1],f[i+3],f[i+4],limit);
+        if (contact!==undefined && contact<=limit) {
+          limit=contact;
+          victim=actor;
+        }
+      }
+    }
+    if (victim) return {victim,fraction:limit};
   }
 
   function castPlatform(out,x,y,endX,endY) {
@@ -751,7 +825,7 @@
         const [oldX,oldY,z]=flight.position;
         flight.position=[x,y,z];
         flight.velocity=[(x-oldX)/dt,(y-oldY)/dt];
-        positionFlight(transform,flight,out,dt,Math.atan2(Math.min(-.02,y-oldY),x-oldX));
+        positionFlight(transform,flight,out,dt,flight.cutHeading);
       } else {
         moveSplit(transform,flight,out,dt);
       }
@@ -762,94 +836,35 @@
       }
       return;
     }
-    const targets=mode==='pvp' ? players : enemies;
-    const previous=flight.target;
-    if (mode==='pvp' && nativeGame && !byte(nativeGame.game,40)) {
-      flight.target=undefined;
-    } else if (!targets.has(flight.target) || !alive(flight.target)) {
-      flight.target=Array.from(targets.keys()).find(p=>players.get(p)!==flight.seat && alive(p));
-    }
-    if (previous!==flight.target) flight.diving=false;
-    const index=out/4;
     if (!flight.position) startFlight(arrow,flight,out);
-    flight.elapsed+=dt;
     const [x,y,z]=flight.position;
-    let [vx,vy]=flight.velocity;
-    const head=flight.target && word(word(flight.target,16),16);
-    let headX,headY,headingHint;
-    if (head && word(head,8)) {
-      asm.position(out,asm.transform(head,0),0);
-      headX=f[index];
-      headY=f[index+1];
-      const dx=headX-x;
-      const height=y-headY;
-      if (height<0) flight.diving=false;
-      if (height>=1.85 && Math.abs(dx)<.58 && vy<3.5) flight.diving=true;
-      if (flight.diving) {
-        // Ease into a steep descent instead of changing velocity at the apex.
-        const speed=Math.min(12,Math.max(8,flight.launchSpeed*.47));
-        const sideways=Math.max(-speed*.7,Math.min(speed*.7,dx*9));
-        const steer=1-Math.exp(-dt*9);
-        vx+=(sideways-vx)*steer;
-        vy+=(-speed-vy)*steer;
-        headingHint=Math.atan2(-speed,sideways);
-      } else {
-        const rise=headY+2.35-y;
-        const distance=Math.hypot(dx,rise);
-        const speed=Math.min(flight.launchSpeed,Math.max(5,distance*7));
-        const steer=1-Math.exp(-dt*(flight.elapsed<.13 ? 4 : 10));
-        vx+=(dx/Math.max(.1,distance)*speed-vx)*steer;
-        vy+=(rise/Math.max(.1,distance)*speed-vy)*steer;
-      }
-    } else {
-      const targetHeading=arenaHeading(flight.position,vx,vy,out);
-      if (targetHeading!==undefined) {
-        const heading=Math.atan2(vy,vx);
-        const correction=targetHeading-heading;
-        const error=Math.atan2(Math.sin(correction),Math.cos(correction));
-        const turn=3.6*dt;
-        const guided=heading+Math.max(-turn,Math.min(turn,error));
-        const speed=Math.hypot(vx,vy)+(10-Math.hypot(vx,vy))*Math.min(1,dt*5);
-        vx=Math.cos(guided)*speed;
-        vy=Math.sin(guided)*speed;
-      }
-      vy-=gravity*dt;
+    const [vx,vy]=flight.velocity;
+    const dx=vx*dt,dy=(vy-gravity*dt*.5)*dt;
+    const platform=castPlatform(out,x,y,x+dx,y+dy);
+    const contact=hitEnemy(flight,x,y,dx,dy,out,platform?.fraction ?? 1);
+    const step=contact?.fraction ?? platform?.fraction ?? 1;
+    flight.position=[x+step*dx,y+step*dy,z];
+    flight.velocity=[vx,vy-gravity*dt*step];
+    positionFlight(transform,flight,out,dt);
+    if (contact) {
+      flight.cutHeading=Math.atan2(dy,dx);
+      flight.cut=melt(contact.victim,out,flight.position,[dx,dy]);
+      flight.cutTime=0;
+      if (flight.cut) {
+        const [cutX,cutY]=flight.cut.advance(0);
+        flight.cutOffset=[flight.position[0]-cutX,flight.position[1]-cutY];
+      } else remove(arrow);
+      return;
     }
-    const stepX=vx*dt, stepY=vy*dt;
-    const stepSquared=stepX*stepX+stepY*stepY;
-    if (flight.diving && headX!==undefined && vy<0 && stepSquared>0) {
-      const dx=headX-x,dy=headY-y;
-      const nearest=Math.max(0,Math.min(1,(dx*stepX+dy*stepY)/stepSquared));
-      if (Math.hypot(dx-nearest*stepX,dy-nearest*stepY)<.30) {
-        flight.position=[x+nearest*stepX,y+nearest*stepY,z];
-        flight.velocity=[vx,vy];
-        positionFlight(transform,flight,out,dt,headingHint);
-        flight.cut=melt(flight.target,out);
-        flight.cutTime=0;
-        if (flight.cut) {
-          const [cutX,cutY]=flight.cut.advance(0);
-          flight.cutOffset=[flight.position[0]-cutX,flight.position[1]-cutY];
-        } else remove(arrow);
-        return;
-      }
-    }
-    flight.position=[x+stepX,y+stepY,z];
-    flight.velocity=[vx,vy];
-    positionFlight(transform,flight,out,dt,headingHint);
+    if (platform || belowArena(flight.position,out)) remove(arrow);
   }
 
-  function arenaHeading(position,vx,vy,out) {
-    const {asm,HEAPF32:f}=engine;
-    const camera=asm.camera(0);
-    if (!camera) return;
+  function belowArena(position,out) {
+    const {asm,HEAPF32:f}=engine, camera=asm.camera(0);
+    if (!camera) return false;
     f.set(position,out/4);
     asm.project(out+16,camera,out,0);
-    const x=f[out/4+4]/canvas.width, y=f[out/4+5]/canvas.height;
-    const outside=x<.07 || x>.93 || y<.1 || y>.9;
-    const leaving=(x<.24 && vx<0) || (x>.76 && vx>0) || (y<.25 && vy<0) || (y>.8 && vy>0);
-    if (!outside && !leaving) return;
-    asm.position(out,asm.transform(camera,0),0);
-    return Math.atan2(f[out/4+1]-position[1],f[out/4]-position[0]);
+    return f[out/4+5]<-canvas.height*.45;
   }
 
   function startFlight(arrow,flight,out) {
@@ -886,10 +901,8 @@
     flight.direction=flight.tail ? Math.atan2(-flight.tail.y,-flight.tail.x) : 0;
     const launchSpeed=Math.hypot(vx,vy);
     const heading=launchSpeed>.5 ? Math.atan2(vy,vx) : flight.direction;
-    const speed=Math.min(37,Math.max(18,launchSpeed));
-    flight.launchSpeed=speed;
     flight.heading=heading;
-    flight.velocity=[Math.cos(heading)*speed,Math.sin(heading)*speed];
+    flight.velocity=[vx,vy];
     asm.getAngles(out,transform,0);
     flight.angle=f[index+2];
     const style=styles.get(arrow);

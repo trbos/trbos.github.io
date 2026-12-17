@@ -17,20 +17,26 @@
     return canvas;
   }
 
-  function goldImprint({meshes,line,view}) {
+  function goldImprint({meshes,line,view},angle) {
     const points=meshes.flatMap(mesh=>mesh.points).concat(line);
     if (!points.length) return null;
-    const left=Math.max(0,Math.floor(Math.min(...points.map(p=>p[0])))-2);
-    const top=Math.max(0,Math.floor(Math.min(...points.map(p=>p[1])))-2);
-    const right=Math.min(game.width,Math.ceil(Math.max(...points.map(p=>p[0])))+2);
-    const bottom=Math.min(game.height,Math.ceil(Math.max(...points.map(p=>p[1])))+2);
-    if (right<=left || bottom<=top) return null;
+    const aligned=points.map(([x,y])=>rotate(x,y,-angle));
+    const left=Math.floor(Math.min(...aligned.map(p=>p[0])))-2;
+    const top=Math.floor(Math.min(...aligned.map(p=>p[1])))-2;
+    const right=Math.ceil(Math.max(...aligned.map(p=>p[0])))+2;
+    const bottom=Math.ceil(Math.max(...aligned.map(p=>p[1])))+2;
+    const limit=Math.hypot(game.width,game.height);
+    if (right<=left || bottom<=top || right-left>limit || bottom-top>limit) return null;
     const image=makeCanvas(right-left,bottom-top);
     const paint=image.getContext('2d',{willReadFrequently:true});
-    paint.drawImage(game,left,top,image.width,image.height,0,0,image.width,image.height);
-    const frame=paint.getImageData(0,0,image.width,image.height).data;
-    paint.clearRect(0,0,image.width,image.height);
     paint.translate(-left,-top);
+    paint.rotate(-angle);
+    paint.drawImage(game,0,0);
+    const frame=paint.getImageData(0,0,image.width,image.height).data;
+    paint.save();
+    paint.resetTransform();
+    paint.clearRect(0,0,image.width,image.height);
+    paint.restore();
     paint.fillStyle=molten[0];
     for (const {points,triangles} of meshes) {
       paint.beginPath();
@@ -91,7 +97,7 @@
     const {width,height}=cut.image;
     const left=[],right=[];
     for (let y=0;y<height;y++) {
-      const seam=cut.cutTop+(cut.cutBottom-cut.cutTop)*y/height;
+      const seam=cut.seam;
       for (let x=0;x<width;x++) {
         const i=(y*width+x)*4;
         if (pixels[i+3]<100) continue;
@@ -102,16 +108,14 @@
     return [left,right].flatMap((points,index)=>{
       if (!points.length) return [];
       const side=index===0 ? -1 : 1;
-      const {scaleX,scaleY}=cut.view;
       const gap=side*splitGap(cut,1);
       let totalX=0,totalY=0;
       const upper=[],lower=[];
       for (const point of points) {
-        point.x=(point.x+gap*(1-point.y/height))/scaleX;
-        point.y=-point.y/scaleY;
+        const column=Math.floor(point.x/Math.max(1,width/8));
+        [point.x,point.y]=worldOffset(cut,point.x+gap*(1-point.y/height),point.y);
         totalX+=point.x;
         totalY+=point.y;
-        const column=Math.floor((point.x*scaleX+Math.abs(gap))/Math.max(1,width/8));
         upper[column]??=point;
         lower[column]=point;
       }
@@ -122,9 +126,10 @@
         const point=points[Math.floor(Math.random()*points.length)];
         return {offset:local(point),color:point.color};
       });
+      const [vx,vy]=sideVelocity(cut,side*2.65,0);
       return [{
         side,centerX,centerY,contacts,samples,
-        x:cut.x+centerX,y:cut.y+centerY,vx:side*2.65,vy:1.05,
+        x:cut.x+centerX,y:cut.y+centerY,vx,vy:vy+1.05,
         angle:0,spin:-side*2.8,inverseInertia:1.9
       }];
     });
@@ -174,11 +179,23 @@
     });
   }
 
+  function worldOffset(cut,x,y) {
+    const [screenX,screenY]=rotate(x,y,cut.angle);
+    return [screenX/cut.view.scaleX,-screenY/cut.view.scaleY];
+  }
+
+  function sideVelocity(cut,across,along) {
+    const [x,y]=rotate(across,along,cut.angle);
+    return [x,-y];
+  }
+
+  function cutDepth(cut,progress) {
+    return cut.start+(cut.image.height-cut.start)*progress;
+  }
+
   function cutPoint(cut,progress) {
-    return [
-      cut.x+(cut.cutTop+(cut.cutBottom-cut.cutTop)*progress)/cut.view.scaleX,
-      cut.y-cut.image.height*progress/cut.view.scaleY
-    ];
+    const [x,y]=worldOffset(cut,cut.seam,cutDepth(cut,progress));
+    return [cut.x+x,cut.y+y];
   }
 
   function splitGap(cut,progress=cut.progress) {
@@ -189,9 +206,8 @@
     for (const half of cut.halves) {
       for (const {offset,color} of half.samples) {
         const [x,y]=rotate(...offset,half.angle);
-        const vx=half.vx+half.side*(2+Math.random()*9)-half.spin*y;
-        const vy=half.vy+(Math.random()-.25)*7+half.spin*x;
-        emit(half.x+x,half.y+y,vx,vy,.014+Math.random()*.025,color);
+        const [vx,vy]=sideVelocity(cut,half.side*(2+Math.random()*9),(Math.random()-.25)*7);
+        emit(half.x+x,half.y+y,half.vx+vx-half.spin*y,half.vy+vy+half.spin*x,.014+Math.random()*.025,color);
       }
     }
   }
@@ -201,8 +217,8 @@
     for (;cut.emitted<remaining;cut.emitted++) {
       const [x,y]=cutPoint(cut,cut.emitted/bloodCount);
       const side=cut.emitted%2===0 ? -1 : 1;
-      emit(x+(Math.random()-.5)*.08,y+(Math.random()-.5)*.05,
-        side*(.8+Math.random()*6.8),.3-Math.random()*3.2,
+      const [vx,vy]=sideVelocity(cut,side*(.8+Math.random()*6.8),Math.random()*3.2-.3);
+      emit(x+(Math.random()-.5)*.08,y+(Math.random()-.5)*.05,vx,vy,
         .010+Math.random()*.015,blood[cut.emitted%blood.length]);
     }
     cut.progress=progress;
@@ -225,7 +241,7 @@
   function fadeToGold(cut) {
     const {width,height}=cut.image;
     const {tint,blend}=cut;
-    // A narrow circular front grows out of the head impact as the blade descends.
+    // A narrow circular front grows from the impact as the arrow cuts through.
     const radius=cut.spreadRadius*cut.progress;
     const edge=Math.max(1,height*.045);
     const inner=Math.max(0,radius-edge);
@@ -250,14 +266,14 @@
 
   function drawHalf(cut,side,depth,image) {
     const edge=side<0 ? 0 : cut.image.width;
-    const seam=cut.cutTop+(cut.cutBottom-cut.cutTop)*cut.progress;
+    const seam=cut.seam;
     const shift=side*splitGap(cut);
     // A single subpixel clip keeps each edge straight. The shear opens
     // the gold above the cut while staying pinned to the blade.
     context.transform(1,0,-shift/depth,1,shift,0);
     context.beginPath();
     context.moveTo(edge,0);
-    context.lineTo(cut.cutTop,0);
+    context.lineTo(seam,0);
     context.lineTo(seam,depth);
     context.lineTo(edge,depth);
     context.closePath();
@@ -267,15 +283,16 @@
 
   function drawCut(cut,view,screenX,screenY) {
     const {width,height}=cut.image;
-    const depth=height*cut.progress;
+    const depth=cutDepth(cut,cut.progress);
     if (cut.progress===1) {
       for (const half of cut.halves) {
         context.save();
         context.translate(screenX(half.x),screenY(half.y));
         context.scale(view.scaleX,view.scaleY);
         context.rotate(-half.angle);
+        context.translate(-half.centerX,half.centerY);
         context.scale(1/cut.view.scaleX,1/cut.view.scaleY);
-        context.translate(-half.centerX*cut.view.scaleX,half.centerY*cut.view.scaleY);
+        context.rotate(cut.angle);
         drawHalf(cut,half.side,height,cut.image);
         context.restore();
       }
@@ -284,7 +301,8 @@
     context.save();
     context.translate(screenX(cut.x),screenY(cut.y));
     context.scale(view.scaleX/cut.view.scaleX,view.scaleY/cut.view.scaleY);
-    const splitImage=depth>0 ? fadeToGold(cut) : cut.original;
+    context.rotate(cut.angle);
+    const splitImage=cut.progress>0 ? fadeToGold(cut) : cut.original;
     context.drawImage(splitImage,0,depth,width,height-depth,0,depth,width,height-depth);
     if (depth>0) {
       for (const {side} of cut.halves) {
@@ -382,18 +400,22 @@
   };
 
   window.meltArcher=shot=>{
-    const capture=goldImprint(shot);
+    const {impact,direction,view}=shot;
+    const angle=Math.atan2(direction[1],direction[0])-Math.PI/2;
+    const capture=goldImprint(shot,angle);
     if (!capture) return;
     const {pixels,...imprint}=capture;
-    const {head,pelvis,view}=shot;
     const {left,top,image}=imprint;
-    const slope=(pelvis[0]-head[0])/Math.max(10,pelvis[1]-head[1]);
-    const cutAt=y=>Math.max(image.width*.22,Math.min(image.width*.78,head[0]-left+(top+y-head[1])*slope));
-    const origin=[head[0]-left,head[1]-top];
+    const [impactX,impactY]=rotate(...impact,-angle);
+    const origin=[impactX-left,impactY-top];
+    // Keep grazing cuts inside the silhouette while retaining the shot angle.
+    const seam=Math.max(image.width*.22,Math.min(image.width*.78,origin[0]));
     const spreadRadius=Math.hypot(Math.max(origin[0],image.width-origin[0]),Math.max(origin[1],image.height-origin[1]));
+    const [screenX,screenY]=rotate(left,top,angle);
+    const start=Math.max(0,Math.min(image.height-1,origin[1]));
     const cut={
-      ...imprint,view,origin,spreadRadius,cutTop:cutAt(0),cutBottom:cutAt(image.height),
-      x:(left-view.x)/view.scaleX,y:(game.height-top-view.y)/view.scaleY,
+      ...imprint,view,angle,origin,spreadRadius,seam,start,
+      x:(screenX-view.x)/view.scaleX,y:(game.height-screenY-view.y)/view.scaleY,
       progress:0,emitted:0,
       tint:makeCanvas(image.width,image.height).getContext('2d'),
       blend:makeCanvas(image.width,image.height).getContext('2d')

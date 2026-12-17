@@ -1,60 +1,17 @@
 :root{color-scheme:dark;background:#101722;color:#eef3ff;font:14px system-ui}*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden}canvas{display:block;width:100%;height:100%;outline:0;touch-action:none}#status{position:absolute;inset:0;display:grid;place-content:center;pointer-events:none}[hidden]{display:none!important}
 .gold-melt{position:absolute;inset:0;pointer-events:none}
 
-.archers-settings-open,.archers-settings-dialog {
-  --archers-gold:#ffbd4f;
-  --archers-white:#e5e5e5;
-  color:var(--archers-white);
-  font:900 clamp(11px,1.85vmin,16px)/1.2 "Rockwell Extra Bold",Rockwell,Georgia,serif;
-  letter-spacing:.045em;
-  text-transform:uppercase;
+.archers-settings-controls{position:absolute;inset:0;pointer-events:none}
+.archers-settings-controls > *{position:absolute;pointer-events:auto}
+.archers-settings-hitbox{padding:0;border:0;border-radius:6px;background:none;color:transparent;cursor:pointer}
+.archers-settings-hitbox:focus-visible,.archers-settings-number input:focus-visible,.archers-settings-number button:focus-visible{outline:2px solid #ffbd4f;outline-offset:2px}
+.archers-settings-number,.archers-settings-seat,.archers-settings-hitbox.archers-settings-label-fallback{
+  display:flex;align-items:center;gap:.3em;color:#e5e5e5;
+  font:900 clamp(9px,1.55vmin,15px)/1.1 Georgia,serif;
+  letter-spacing:.03em;text-align:left;text-transform:uppercase;
 }
-.archers-settings-open,.archers-settings-dialog button {
-  padding:.6em 1em;
-  border:0;
-  border-radius:4px;
-  background:var(--archers-white);
-  color:#434343;
-  font:inherit;
-  letter-spacing:inherit;
-  text-transform:inherit;
-  cursor:pointer;
-}
-.archers-settings-open {
-  position:absolute;
-  top:calc(50% + min(9.7vh,7.3vw));
-  left:50%;
-  translate:-50% -50%;
-}
-.archers-settings-dialog {
-  width:min(492px,calc(100% - 20px));
-  max-height:calc(100% - 20px);
-  padding:clamp(12px,3vmin,24px) clamp(14px,5vmin,38px);
-  border:0;
-  border-radius:12px;
-  background:#3d3d3d;
-  text-align:center;
-  overflow:auto;
-}
-.archers-settings-dialog::backdrop {background:transparent}
-.archers-settings-dialog h2 {margin:0 0 1em;font-size:1.25em}
-.archers-settings-dialog h3 {margin:.4em 0;color:var(--archers-gold);font-size:1em}
-.archers-settings-rows {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:1em}
-.archers-settings-rows > div {display:grid;align-content:start;gap:.4em}
-.archers-settings-dialog button.archers-settings-switch {
-  display:flex;align-items:center;justify-content:space-between;gap:.6em;
-  min-height:2.2em;padding:.25em 0;
-  background:none;color:inherit;text-align:left;
-}
-.archers-settings-switch::after {
-  content:"";flex:0 0 3em;height:1.5em;border-radius:20px;
-  background:radial-gradient(circle at .75em 50%,#aaa 0 .68em,transparent .73em),#292929;
-}
-.archers-settings-switch[aria-checked=true]::after {
-  background:radial-gradient(circle at 2.25em 50%,var(--archers-gold) 0 .68em,transparent .73em),#292929;
-}
-.archers-settings-number {display:flex;align-items:center;gap:.5em;text-align:left}
-.archers-settings-number label {display:grid;grid-template-columns:1fr minmax(4em,30%);align-items:center;flex:1;gap:.4em;min-width:0}
-.archers-settings-dialog input {width:100%;min-width:0;padding:.35em;border:0;border-radius:4px;background:#292929;color:inherit;font:inherit}
-.archers-settings-dialog > p {min-height:1em;margin:.65em 0;color:var(--archers-gold);font-size:.84em}
-.archers-settings-dialog button:focus-visible,.archers-settings-open:focus-visible,.archers-settings-dialog input:focus-visible {outline:2px solid var(--archers-gold);outline-offset:2px}
+.archers-settings-number label{display:flex;align-items:center;justify-content:space-between;gap:.3em;min-width:0;flex:1;white-space:nowrap}
+.archers-settings-number input{width:4.1em;min-width:0;color:inherit;background:#292929;border:0;border-radius:4px;padding:.35em;font:inherit}
+.archers-settings-number button{padding:.45em;border:0;border-radius:4px;background:#e5e5e5;color:#434343;font:inherit;text-transform:inherit;cursor:pointer}
+.archers-settings-seat{font-weight:900;color:#ffbd4f;pointer-events:none}
+.archers-settings-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none}
