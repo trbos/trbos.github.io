@@ -461,9 +461,9 @@
   }
 
 
-  function withVector(fn) {
+  function withVector(fn,size=32) {
     const stack = engine.stackSave();
-    try { return fn(engine.stackAlloc(32)); }
+    try { return fn(engine.stackAlloc(size)); }
     finally {engine.stackRestore(stack);}
   }
 
@@ -564,6 +564,12 @@
   });
   on(27, (m,arrow) => gunReady.add(arrow));
   window.retainGodArrow=arrow=>flying.has(arrow);
+  window.godArrowBusy=actor=>{
+    const seat=players.get(actor);
+    if (!active(seat,'god') || !(selected[seat] || (mode==='single' && selectedGodSlot()))) return false;
+    for (const flight of flying.values()) if (flight.seat===seat) return true;
+    return false;
+  };
   on(25,(m,arrow)=>{
     if (activeRains.delete(arrow)) spentRains.add(arrow);
   });
@@ -587,82 +593,172 @@
     players.delete(actor);
     regularArrows.delete(actor);
   });
-  function melt(victim,arrow,out) {
+  function effectView(camera,out) {
+    const {asm,HEAPF32:f}=engine;
+    const i=out/4;
+    f.set([0,0,0],i);
+    asm.project(out+16,camera,out,0);
+    const x=f[i+4], y=f[i+5];
+    f.set([1,1,0],i);
+    asm.project(out+16,camera,out,0);
+    return {x,y,scaleX:f[i+4]-x,scaleY:f[i+5]-y};
+  }
+
+  function project(component,camera,out) {
+    if (!component || !word(component,8)) return null;
+    const {asm,HEAPF32:f}=engine;
+    const i=out/4;
+    asm.position(out,asm.transform(component,0),0);
+    asm.project(out+16,camera,out,0);
+    return [f[i+4],canvas.height-f[i+5]];
+  }
+
+  function spriteMesh(renderer,camera,out) {
+    const {asm,HEAPF32:f,HEAPU16}=engine;
+    if (!word(renderer,8) || !asm.rendererActive(renderer,0) ||
+        !asm.activeInHierarchy(asm.gameObject(renderer,0),0)) return null;
+    asm.getColor(out,renderer,0);
+    if (f[out/4+3]<=.08) return null;
+    const sprite=asm.sprite(renderer,0);
+    if (!sprite) return null;
+    const vertices=asm.spriteVertices(sprite,0);
+    const indices=asm.spriteTriangles(sprite,0);
+    if (!vertices || !indices) return null;
+    const transform=asm.transform(renderer,0);
+    const count=word(vertices,12);
+    const points=Array.from({length:count},(_,index)=>{
+      const offset=(vertices+16+index*8)/4;
+      f.set([f[offset],f[offset+1],0],out/4);
+      asm.transformPoint(out+16,transform,out,0);
+      asm.project(out,camera,out+16,0);
+      return [f[out/4],canvas.height-f[out/4+1]];
+    });
+    const triangles=HEAPU16.slice((indices+16)/2,(indices+16)/2+word(indices,12));
+    return {points,triangles};
+  }
+
+  function melt(victim,out) {
+    let cut;
     const {asm}=engine;
     const camera=asm.camera(0);
-    if (camera) {
-      const points=list(word(victim,16)).map(part=>project(part,camera,out));
-      if (points[0] && points[4]) {
-        for (const sprite of sprites(victim,victim)) {
+    if (camera && window.meltArcher) {
+      const parts=list(word(victim,16));
+      const head=project(parts[0],camera,out);
+      const pelvis=project(parts[4],camera,out);
+      if (head && pelvis) {
+        const bow=word(victim,28);
+        const helmet=word(victim,68);
+        const arrow=byte(victim,93) && word(bow,40);
+        const gear=[victim,bow,helmet,arrow].filter(part=>part && word(part,8));
+        const renderers=new Set(gear.flatMap(part=>sprites(victim,part)));
+        const meshes=Array.from(renderers,sprite=>sprite && spriteMesh(sprite,camera,out)).filter(Boolean);
+        const string=word(bow,16);
+        const line=[20,24,28].map(offset=>project(word(string,offset),camera,out)).filter(Boolean);
+        const view=effectView(camera,out);
+        cut=window.meltArcher({head,pelvis,meshes,line,view});
+        for (const sprite of renderers) {
           if (sprite && word(sprite,8)) asm.rendererEnabled(sprite,0,0);
         }
-        const string=word(word(word(victim,28),16),16);
-        if (string && word(string,8)) asm.rendererEnabled(string,0,0);
-        window.meltArcher(points,project(arrow,camera,out));
+        const stringRenderer=word(string,16);
+        if (stringRenderer && word(stringRenderer,8)) asm.rendererEnabled(stringRenderer,0,0);
       }
     }
     asm.defeat(victim,0,0);
+    return cut;
   }
-  function project(component,camera,out) {
-    if (!component || !word(component,8)) return null;
-    const {asm,HEAPF32:f} = engine;
-    asm.position(out,asm.transform(component,0),0);
-    asm.project(out+16,camera,out,0);
-    return [f[out/4+4],f[out/4+5]];
+
+  function castPlatform(out,x,y,endX,endY) {
+    const dx=endX-x, dy=endY-y;
+    const distance=Math.hypot(dx,dy);
+    if (distance<.001) return null;
+    const {asm,HEAPF32:f,HEAPU32:u}=engine;
+    const i=out/4;
+    f.set([x,y,dx/distance,dy/distance],i+12);
+    // Layer 1 is the same platform layer used by the native jump ray.
+    asm.cast2D(out,out+48,out+56,distance,2,0);
+    if (!u[i+8] || f[i+7]<=0) return null;
+    return {x:f[i+2],y:f[i+3],nx:f[i+4],ny:f[i+5],fraction:f[i+7]};
   }
+
   function alive(actor) {
     return actor && word(actor,8) && !byte(actor,92);
   }
   function follow(arrow, flight, out, dt) {
     const {asm,HEAPF32:f}=engine;
+    const transform=asm.transform(arrow,0);
+    if (flight.cut) {
+      flight.cutTime+=dt;
+      const progress=Math.min(1,flight.cutTime/.42);
+      const [x,y]=flight.cut.advance(progress);
+      const [oldX,oldY,z]=flight.position;
+      flight.position=[x,y,z];
+      flight.velocity=[x-oldX,y-oldY];
+      positionFlight(transform,flight,out);
+      if (progress===1) remove(arrow);
+      return;
+    }
     const targets=mode==='pvp' ? players : enemies;
+    const previous=flight.target;
     if (mode==='pvp' && nativeGame && !byte(nativeGame.game,40)) {
       flight.target=undefined;
     } else if (!targets.has(flight.target) || !alive(flight.target)) {
       flight.target=Array.from(targets.keys()).find(p=>players.get(p)!==flight.seat && alive(p));
     }
-    const transform=asm.transform(arrow,0);
+    if (previous!==flight.target) flight.diving=false;
     const index=out/4;
     if (!flight.position) startFlight(arrow,flight,out);
     flight.elapsed+=dt;
     const [x,y,z]=flight.position;
     let [vx,vy]=flight.velocity;
-    const target=flight.target && word(word(flight.target,16),20);
-    let dx,dy;
-    let headingTarget;
-    if (target && word(target,8)) {
-      asm.position(out,asm.transform(target,0),0);
-      dx=f[index]-x;
-      dy=f[index+1]-y;
-      headingTarget=Math.atan2(dy,dx);
+    const head=flight.target && word(word(flight.target,16),16);
+    let headX,headY;
+    if (head && word(head,8)) {
+      asm.position(out,asm.transform(head,0),0);
+      headX=f[index];
+      headY=f[index+1];
+      const dx=headX-x;
+      const height=y-headY;
+      if (height<0) flight.diving=false;
+      if (height>=1.7 && Math.abs(dx)<.55 && vy<4) flight.diving=true;
+      if (flight.diving) {
+        // Keep the strike steeper than 45 degrees even if the head moves.
+        const slope=Math.max(-.85,Math.min(.85,dx/Math.max(.12,height)));
+        vy=-Math.min(31,Math.max(16,flight.launchSpeed));
+        vx=-vy*slope;
+      } else {
+        const rise=headY+2.35-y;
+        const distance=Math.hypot(dx,rise);
+        const speed=Math.min(flight.launchSpeed,Math.max(5,distance*7));
+        const steer=Math.min(1,dt*(flight.elapsed<.12 ? 4 : 10));
+        vx+=(dx/Math.max(.1,distance)*speed-vx)*steer;
+        vy+=(rise/Math.max(.1,distance)*speed-vy)*steer;
+      }
     } else {
-      headingTarget=arenaHeading(flight.position,vx,vy,out);
+      const targetHeading=arenaHeading(flight.position,vx,vy,out);
+      if (targetHeading!==undefined) {
+        const heading=Math.atan2(vy,vx);
+        const correction=targetHeading-heading;
+        const error=Math.atan2(Math.sin(correction),Math.cos(correction));
+        const turn=3.6*dt;
+        const guided=heading+Math.max(-turn,Math.min(turn,error));
+        const speed=Math.hypot(vx,vy)+(10-Math.hypot(vx,vy))*Math.min(1,dt*5);
+        vx=Math.cos(guided)*speed;
+        vy=Math.sin(guided)*speed;
+      }
+      vy-=gravity*dt;
     }
-    if (headingTarget!==undefined) {
-      const heading=Math.atan2(vy,vx);
-      const correction=headingTarget-heading;
-      const error=Math.atan2(Math.sin(correction),Math.cos(correction));
-      const distance=dx===undefined ? Infinity : Math.hypot(dx,dy);
-      const steering=Math.min(1,flight.elapsed/.16);
-      const turn=Math.min(6,3.6+1.4/Math.max(.5,distance))*dt*steering;
-      const guided=heading+Math.max(-turn,Math.min(turn,error));
-      const pace=dx===undefined ? 12 : Math.max(5,Math.min(flight.launchSpeed,distance*6));
-      const braking=1-.5*Math.abs(error)/Math.PI;
-      const speed=Math.hypot(vx,vy)+(pace*braking-Math.hypot(vx,vy))*Math.min(1,dt*5);
-      vx=Math.cos(guided)*speed;
-      vy=Math.sin(guided)*speed;
-    }
-    vy-=gravity*dt;
     const stepX=vx*dt, stepY=vy*dt;
     const stepSquared=stepX*stepX+stepY*stepY;
-    if (dx!==undefined && stepSquared>0) {
+    if (flight.diving && headX!==undefined && stepSquared>0) {
+      const dx=headX-x,dy=headY-y;
       const nearest=Math.max(0,Math.min(1,(dx*stepX+dy*stepY)/stepSquared));
-      if (Math.hypot(dx-nearest*stepX,dy-nearest*stepY)<.39) {
+      if (Math.hypot(dx-nearest*stepX,dy-nearest*stepY)<.30) {
         flight.position=[x+nearest*stepX,y+nearest*stepY,z];
         flight.velocity=[vx,vy];
         positionFlight(transform,flight,out);
-        melt(flight.target,arrow,out);
-        remove(arrow);
+        flight.cut=melt(flight.target,out);
+        flight.cutTime=0;
+        if (!flight.cut) remove(arrow);
         return;
       }
     }
@@ -768,16 +864,23 @@
   window.updateArchers = () => {
     justNocked.clear();
     updateScore();
-    if (!flying.size) return;
-    const dt=Math.min(.06,engine.asm.delta(0));
-    if (dt<=0) return;
-    withVector(out => {
-      for (const [arrow,flight] of flying) {
-        if (!word(arrow,8)) {
-          styles.delete(arrow);
-          flying.delete(arrow);
-        } else follow(arrow,flight,out,dt);
-      }
-    });
+    if (flying.size) {
+      const dt=Math.min(.06,engine.asm.delta(0));
+      if (dt>0) withVector(out => {
+        for (const [arrow,flight] of flying) {
+          if (!word(arrow,8)) {
+            styles.delete(arrow);
+            flying.delete(arrow);
+          } else follow(arrow,flight,out,dt);
+        }
+      });
+    }
+    if (window.goldEffectsActive?.()) {
+      const camera=engine.asm.camera(0);
+      if (camera) withVector(out=>{
+        const view=effectView(camera,out);
+        window.updateGoldEffects(view,(x,y,endX,endY)=>castPlatform(out,x,y,endX,endY));
+      },64);
+    }
   };
 })();

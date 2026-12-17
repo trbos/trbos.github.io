@@ -101,6 +101,12 @@
     // up its own projectiles when they leave the world or the round ends.
     changes.push([1023178,29,new Uint8Array(29).fill(0x01)]);
 
+    // Stop a repeat nock before it spends stamina or consumes ammunition.
+    // The typed bridge uses a negative argument for a player, positive for rain.
+    const nockGuard=[0x41,0,0x20,0,0x6b,0x41,...leb(slot+1),0x11,7,0,0x04,0x40,0x41,0,0x0f,0x0b];
+    changes.push([2532096,2,leb(436+nockGuard.length)],[2532103,0,nockGuard]);
+    growth+=nockGuard.length;
+
     // End an Arrow Rain with its parent projectile instead of a fixed count.
     const rainGuard=[0x20,0,0x41,...leb(slot+1),0x11,7,0,0x0d,0];
     const rainDelta=rainGuard.length-9;
@@ -110,7 +116,9 @@
     // Expose only the existing Unity methods used by the game adapter.
     const methods = {
       transform:522, gameObject:566, position:631, camera:12369, project:6324,
-      setParent:2179, persistObject:6059,
+      setParent:2179, persistObject:6059, transformPoint:7820,
+      rendererActive:12349, activeInHierarchy:1966, sprite:1117,
+      spriteVertices:4950, spriteTriangles:7815, cast2D:13633,
       typeOf:10850, components:2774, rendererEnabled:2446, initButton:21216,
       activeSelf:7835, setActive:837,
       refill:21144, localPosition:1217, setLocalPosition:1867, changeStamina:49341,
@@ -156,8 +164,8 @@
     const event = (kind, self, arg) => {
       for (const fn of events.get(kind) || []) fn(engine, self, arg);
     };
-    const rainDone=iterator=>Number(window.rainSourceDone?.(iterator)===true);
-    const callbacks=new WebAssembly.Instance(adapter,{a:{b:event,c:rainDone}}).exports;
+    const blocked=value=>Number(value<0 ? window.godArrowBusy?.(-value)===true : window.rainSourceDone?.(value)===true);
+    const callbacks=new WebAssembly.Instance(adapter,{a:{b:event,c:blocked}}).exports;
     module.asm.wh.set(slot,callbacks.b);
     module.asm.wh.set(slot+1,callbacks.c);
   }

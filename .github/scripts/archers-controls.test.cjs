@@ -89,8 +89,10 @@ function gameFixture(mode) {
   else {put(64,36,448);b[448+60]=1;callbacks[8](m,64,0);}
   const actors=[1024,2048,3072];
   for(const [i,actor] of actors.entries()){
-    put(actor,8,1);put(actor,16,actor+300);put(actor+300,20,actor+500);put(actor+500,8,1);
-    world.set(actor+500,[11-i*2,0,0]);
+    put(actor,8,1);put(actor,16,actor+300);put(actor+300,16,actor+500);put(actor+500,8,1);
+    world.set(actor+500,[11-i*2,1,0]);
+    put(actor+300,20,actor+520);put(actor+520,8,1);
+    world.set(actor+520,[11-i*2,0,0]);
     put(actor,32,384);put(actor,28,actor+600);put(actor+600,40,actor+700);put(actor+700,8,1);
     put(actor+600,16,actor+200);
     put(actor+200,24,actor+96);
@@ -111,7 +113,7 @@ function gameFixture(mode) {
     put(arrow,16,21);put(arrow,0,4100);put(4100,248,7390);
     callbacks[3](m,actor+600,arrow);
   };
-  return {fitGun,startGun:actor=>callbacks[27](m,actor+700),grant:data=>port1.onmessage({data}),equip:()=>callbacks[13](m,960),tick,shoot,
+  return {godBusy:context.godArrowBusy,fitGun,startGun:actor=>callbacks[27](m,actor+700),grant:data=>port1.onmessage({data}),equip:()=>callbacks[13](m,960),tick,shoot,
     bot:()=>callbacks[10](m,actors[2]),hold:(seat,on)=>on?held.add(seat):held.delete(seat),nock,draw:actor=>f[(actor+96)/4],
     frame:context.updateArchers,hits,rows,positions,fired,retains:context.retainGodArrow,rainDone:()=>context.rainSourceDone(928),endRain:()=>callbacks[25](m,1000),ammo:actor=>u[(actor+32)/4],
     stamina:actor=>f[(actor+140)/4],actors};
@@ -126,12 +128,18 @@ test('a grant exposes a separate God Arrow choice, and revoking restores the ori
   game.equip();game.tick();
   assert.equal(game.ammo(first),384);assert.equal(game.ammo(second),320);
   game.shoot(second);
+  assert.equal(game.godBusy(second),true);
+  assert.equal(game.godBusy(first),false);
   game.frame();
   assert.deepEqual(game.hits,[]);
   assert.ok(game.positions[0][0]>0 && game.positions[0][0]<2);
   for(let i=0;i<35;i++)game.frame();
   assert.deepEqual(game.hits,[first]);
+  const [tipX,tipY]=game.positions.at(-1);
+  const [prevX,prevY]=game.positions.at(-2);
+  assert.ok(tipY>=1 && prevY-tipY>Math.abs(prevX-tipX));
   assert.equal(game.retains(second+700),false);
+  assert.equal(game.godBusy(second),false);
   game.grant([]);game.tick();
   assert.deepEqual(game.rows,[1,0]);
   assert.equal(game.ammo(second),384);
