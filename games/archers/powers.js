@@ -713,7 +713,7 @@
     const transform=asm.transform(arrow,0);
     if (flight.cut) {
       const cutDuration=.66;
-      const restDuration=.24;
+      const restDuration=.34;
       const wasCutting=flight.cutTime<cutDuration;
       flight.cutTime+=dt;
       if (wasCutting) {
