@@ -4,8 +4,9 @@
   const molten=['#ffc744','#ffdf79','#ffed9c','#e79a26','#ffb838'];
   const gravity=20;
   const blood=['#80221d','#a82a23','#ca3b2d'];
+  const bloodCount=320;
   const cuts=new Set();
-  const chunks=[],blasts=[];
+  const blasts=[];
   let particles=[];
   let layer, context, lastFrame;
 
@@ -83,64 +84,26 @@
     }
     originalPaint.putImageData(originalMask,0,0);
     paint.putImageData(mask,0,0);
-    return {image,original,left,top};
+    return {image,original,left,top,pixels};
   }
 
-  function makeChunk({left,top,image,view,cutTop,cutBottom},side) {
-    const {width,height}=image;
-    const chunkImage=makeCanvas(width,height);
-    const paint=chunkImage.getContext('2d',{willReadFrequently:true});
-    const edge=side<0 ? 0 : width;
-    paint.beginPath();
-    paint.moveTo(edge,0);
-    paint.lineTo(cutTop,0);
-    paint.lineTo(cutBottom,height);
-    paint.lineTo(edge,height);
-    paint.closePath();
-    paint.clip();
-    paint.drawImage(image,0,0);
-    const pixels=paint.getImageData(0,0,width,height).data;
-    const points=[];
-    let sumX=0,sumY=0;
+  function sampleHalves(cut,pixels) {
+    const {width,height}=cut.image;
+    const left=[],right=[];
     for (let y=0;y<height;y++) {
+      const seam=cut.cutTop+(cut.cutBottom-cut.cutTop)*y/height;
       for (let x=0;x<width;x++) {
         const i=(y*width+x)*4;
         if (pixels[i+3]<100) continue;
-        sumX+=x;
-        sumY+=y;
-        points.push({x,y,color:`rgb(${pixels[i]},${pixels[i+1]},${pixels[i+2]})`});
+        const half=x<seam ? left : right;
+        half.push({x,y,color:`rgb(${pixels[i]},${pixels[i+1]},${pixels[i+2]})`});
       }
     }
-    if (!points.length) return;
-    const cx=sumX/points.length,cy=sumY/points.length;
-    const support=[];
-    const spacing=Math.max(1,Math.round(width/8));
-    for (const point of points) {
-      // Pixels are scanned from top to bottom. The last in each strip is
-      // a visible point on the piece's underside.
-      support[Math.floor(point.x/spacing)]=point;
-    }
-    const local=({x,y})=>[(x-cx)/view.scaleX,(cy-y)/view.scaleY];
-    return {
-      image:chunkImage,paint,side,crumbles:0,
-      x:(left+cx-view.x)/view.scaleX+side*.11,
-      y:(game.height-top-cy-view.y)/view.scaleY+.05,
-      width:width/view.scaleX,height:height/view.scaleY,
-      centerX:cx/view.scaleX,centerY:cy/view.scaleY,
-      vx:side*(2.4+Math.random()*.8),vy:3.5,
-      angle:0,spin:-side*(1.8+Math.random()*.8),
-      support:support.filter(Boolean).map(local),
-      points:Array.from({length:248},()=>{
-        const point=points[Math.floor(Math.random()*points.length)];
-        const [x,y]=local(point);
-        return {x,y,pixelX:point.x,pixelY:point.y,color:point.color};
-      })
-    };
-  }
-
-  function rotated(x,y,angle) {
-    const c=Math.cos(angle),s=Math.sin(angle);
-    return [x*c-y*s,x*s+y*c];
+    return [-1,1].map((side,index)=>{
+      const points=index===0 ? left : right;
+      const samples=points.length ? Array.from({length:248},()=>points[Math.floor(Math.random()*points.length)]) : [];
+      return {side,samples};
+    });
   }
 
   function emit(x,y,vx,vy,radius,color) {
@@ -156,32 +119,74 @@
     ];
   }
 
+  function splitGap(cut) {
+    return .18*cut.view.scaleX*cut.progress**1.7;
+  }
+
+  function splatterHalves(cut) {
+    const gap=splitGap(cut);
+    const {height}=cut.image;
+    for (const {side,samples} of cut.halves) {
+      for (const point of samples) {
+        const offset=side*gap*(1-point.y/height);
+        const x=cut.x+(point.x+offset)/cut.view.scaleX;
+        const y=cut.y-point.y/cut.view.scaleY;
+        const vx=side*(2+Math.random()*9);
+        const vy=(Math.random()-.25)*7;
+        emit(x,y,vx,vy,.014+Math.random()*.025,point.color);
+      }
+    }
+  }
+
   function advanceCut(cut,progress) {
-    const remaining=Math.floor(progress*96);
+    const remaining=Math.floor(progress*bloodCount);
     for (;cut.emitted<remaining;cut.emitted++) {
-      const [x,y]=cutPoint(cut,cut.emitted/96);
+      const [x,y]=cutPoint(cut,cut.emitted/bloodCount);
       const side=cut.emitted%2===0 ? -1 : 1;
-      emit(x,y,side*(.7+Math.random()*4),-Math.random()*2.1,
-        .011+Math.random()*.014,blood[cut.emitted%blood.length]);
+      emit(x+(Math.random()-.5)*.08,y+(Math.random()-.5)*.05,
+        side*(.8+Math.random()*6.8),.3-Math.random()*3.2,
+        .010+Math.random()*.015,blood[cut.emitted%blood.length]);
     }
     cut.progress=progress;
-    const [x,y]=cutPoint(cut,progress);
-    if (progress===1) {
-      cuts.delete(cut);
-      const burstY=y+.12;
-      blasts.push({x,y:burstY,age:0});
-      for (let i=0;i<168;i++) {
-        const angle=Math.PI*(Math.random()*1.45-.22);
-        const speed=4+Math.random()*15;
-        const radius=.017+Math.random()*.042;
-        emit(x,burstY,Math.cos(angle)*speed,Math.sin(angle)*speed,radius,molten[i%molten.length]);
-      }
-      for (const chunk of cut.pieces) {
-        shed(chunk,24);
-        chunks.push(chunk);
-      }
+    return cutPoint(cut,progress);
+  }
+
+  function explodeCut(cut) {
+    cuts.delete(cut);
+    const [x,y]=cutPoint(cut,1);
+    const burstY=y+.12;
+    blasts.push({x,y:burstY,age:0});
+    for (let i=0;i<168;i++) {
+      const angle=Math.PI*(Math.random()*1.45-.22);
+      const speed=4+Math.random()*15;
+      const radius=.017+Math.random()*.042;
+      emit(x,burstY,Math.cos(angle)*speed,Math.sin(angle)*speed,radius,molten[i%molten.length]);
     }
-    return [x,y];
+    splatterHalves(cut);
+  }
+
+  function fadeToGold(cut,depth) {
+    const {width,height}=cut.image;
+    const {tint,blend}=cut;
+    // The gold trails the blade, with the last tint completing at the feet.
+    const span=height*.28*Math.min(1,(1-cut.progress)/.18);
+    tint.clearRect(0,0,width,height);
+    tint.drawImage(cut.image,0,0);
+    const fade=tint.createLinearGradient(0,depth-span,0,depth);
+    fade.addColorStop(0,'#000');
+    fade.addColorStop(.45,'#000a');
+    fade.addColorStop(1,'#0000');
+    tint.globalCompositeOperation='destination-in';
+    tint.fillStyle=fade;
+    tint.fillRect(0,0,width,height);
+    tint.globalCompositeOperation='source-over';
+
+    blend.clearRect(0,0,width,height);
+    blend.drawImage(cut.original,0,0);
+    blend.globalCompositeOperation='source-atop';
+    blend.drawImage(tint.canvas,0,0);
+    blend.globalCompositeOperation='source-over';
+    return blend.canvas;
   }
 
   function drawCut(cut,view,screenX,screenY) {
@@ -191,14 +196,26 @@
     context.translate(screenX(cut.x),screenY(cut.y));
     context.scale(view.scaleX/cut.view.scaleX,view.scaleY/cut.view.scaleY);
     if (depth<height) context.drawImage(cut.original,0,depth,width,height-depth,0,depth,width,height-depth);
-    const bandSize=Math.max(1,height/48);
-    for (const piece of cut.pieces) {
-      for (let y=0;y<depth;y+=bandSize) {
-        const band=Math.min(bandSize,depth-y);
-        const t=Math.min(1,(depth-y-band*.5)/(height*.32));
-        const opening=t*t*(3-2*t);
-        const offset=piece.side*opening*.11*cut.view.scaleX;
-        context.drawImage(piece.image,0,y,width,band,offset,y,width,band);
+    if (depth>0) {
+      const seam=cut.cutTop+(cut.cutBottom-cut.cutTop)*cut.progress;
+      const gap=splitGap(cut);
+      const splitImage=cut.progress<1 ? fadeToGold(cut,depth) : cut.image;
+      for (const {side} of cut.halves) {
+        const edge=side<0 ? 0 : width;
+        const shift=side*gap;
+        context.save();
+        // A single subpixel clip keeps each edge straight. The shear opens
+        // the gold above the cut while staying pinned to the blade.
+        context.transform(1,0,-shift/depth,1,shift,0);
+        context.beginPath();
+        context.moveTo(edge,0);
+        context.lineTo(cut.cutTop,0);
+        context.lineTo(seam,depth);
+        context.lineTo(edge,depth);
+        context.closePath();
+        context.clip();
+        context.drawImage(splitImage,0,0);
+        context.restore();
       }
     }
     context.restore();
@@ -234,47 +251,6 @@
     }
   }
 
-  function fragment(chunk,point) {
-    const [x,y]=rotated(point.x,point.y,chunk.angle);
-    const vx=chunk.vx*.5+(Math.random()-.5)*6;
-    emit(chunk.x+x,chunk.y+y,vx,-.4-Math.random()*1.4,.014+Math.random()*.021,point.color);
-  }
-
-  function shed(chunk,count) {
-    const {paint,points}=chunk;
-    paint.save();
-    paint.globalCompositeOperation='destination-out';
-    paint.beginPath();
-    for (let i=0;i<count && points.length;i++) {
-      const point=points.pop();
-      fragment(chunk,point);
-      paint.moveTo(point.pixelX+1.35,point.pixelY);
-      paint.arc(point.pixelX,point.pixelY,1.35,0,2*Math.PI);
-    }
-    paint.fill();
-    paint.restore();
-  }
-
-  function moveChunk(chunk,dt,cast) {
-    const {x,y,angle,support}=chunk;
-    const vy=chunk.vy-gravity*dt;
-    const endX=x+chunk.vx*dt,endY=y+vy*dt,endAngle=angle+chunk.spin*dt;
-    let fraction=1;
-    if (vy<0) {
-      for (const [localX,localY] of support) {
-        const [startX,startY]=rotated(localX,localY,angle);
-        const [nextX,nextY]=rotated(localX,localY,endAngle);
-        const hit=cast(x+startX,y+startY,endX+nextX,endY+nextY);
-        if (hit && hit.fraction<fraction) fraction=hit.fraction;
-      }
-    }
-    chunk.x=x+(endX-x)*fraction;
-    chunk.y=y+(endY-y)*fraction;
-    chunk.angle=angle+(endAngle-angle)*fraction;
-    chunk.vy=vy;
-    return fraction<1;
-  }
-
   function moveParticle(particle,dt,cast) {
     let {x,y,vx,vy,radius,drift}=particle;
     vy-=gravity*dt;
@@ -302,7 +278,7 @@
 
   window.clearGoldMelts=()=>{
     cuts.clear();
-    chunks.length=blasts.length=particles.length=0;
+    blasts.length=particles.length=0;
     removeLayer();
   };
   window.goldEffectsActive=()=>Boolean(layer);
@@ -315,27 +291,6 @@
     const screenY=y=>layer.height-view.y-y*view.scaleY;
     context.clearRect(0,0,layer.width,layer.height);
     for (const cut of cuts) drawCut(cut,view,screenX,screenY);
-    for (let i=chunks.length-1;i>=0;i--) {
-      const chunk=chunks[i];
-      const hit=dt>0 && moveChunk(chunk,dt,cast);
-      if (hit || screenY(chunk.y)>layer.height-view.scaleY*.6) {
-        for (const point of chunk.points) fragment(chunk,point);
-        chunks.splice(i,1);
-        continue;
-      }
-      chunk.crumbles+=dt*90;
-      const count=Math.floor(chunk.crumbles);
-      if (count>0) {
-        shed(chunk,count);
-        chunk.crumbles-=count;
-      }
-      context.save();
-      context.translate(screenX(chunk.x),screenY(chunk.y));
-      context.scale(view.scaleX,view.scaleY);
-      context.rotate(-chunk.angle);
-      context.drawImage(chunk.image,-chunk.centerX,-chunk.centerY,chunk.width,chunk.height);
-      context.restore();
-    }
     particles=particles.filter(particle=>{
       if (dt>0) moveParticle(particle,dt,cast);
       const y=screenY(particle.y);
@@ -348,12 +303,13 @@
       return true;
     });
     drawBlasts(dt,view,screenX,screenY);
-    if (!cuts.size && !chunks.length && !particles.length && !blasts.length) removeLayer();
+    if (!cuts.size && !particles.length && !blasts.length) removeLayer();
   };
 
   window.meltArcher=shot=>{
-    const imprint=goldImprint(shot);
-    if (!imprint) return;
+    const capture=goldImprint(shot);
+    if (!capture) return;
+    const {pixels,...imprint}=capture;
     const {head,pelvis,view}=shot;
     const {left,top,image}=imprint;
     const slope=(pelvis[0]-head[0])/Math.max(10,pelvis[1]-head[1]);
@@ -361,10 +317,12 @@
     const cut={
       ...imprint,view,cutTop:cutAt(0),cutBottom:cutAt(image.height),
       x:(left-view.x)/view.scaleX,y:(game.height-top-view.y)/view.scaleY,
-      progress:0,emitted:0
+      progress:0,emitted:0,
+      tint:makeCanvas(image.width,image.height).getContext('2d'),
+      blend:makeCanvas(image.width,image.height).getContext('2d')
     };
-    cut.pieces=[-1,1].map(side=>makeChunk(cut,side)).filter(Boolean);
-    if (!cut.pieces.length) return;
+    cut.halves=sampleHalves(cut,pixels);
+    if (cut.halves.every(half=>!half.samples.length)) return;
     cuts.add(cut);
     if (!layer) {
       layer=makeCanvas(game.width,game.height);
@@ -373,6 +331,9 @@
       document.body.append(layer);
       context=layer.getContext('2d');
     }
-    return {advance:progress=>advanceCut(cut,progress)};
+    return {
+      advance:progress=>advanceCut(cut,progress),
+      explode:()=>explodeCut(cut)
+    };
   };
 })();

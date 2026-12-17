@@ -694,19 +694,25 @@
     const {asm,HEAPF32:f}=engine;
     const transform=asm.transform(arrow,0);
     if (flight.cut) {
+      const cutDuration=.66;
+      const restDuration=.24;
+      const wasCutting=flight.cutTime<cutDuration;
       flight.cutTime+=dt;
-      const time=Math.min(1,flight.cutTime/.66);
-      const progress=time*(.78+.22*time);
-      const [cutX,cutY]=flight.cut.advance(progress);
-      const blend=Math.min(1,time/.30);
-      const offset=1-blend*blend*(3-2*blend);
-      const [offsetX,offsetY]=flight.cutOffset;
-      const x=cutX+offsetX*offset, y=cutY+offsetY*offset;
-      const [oldX,oldY,z]=flight.position;
-      flight.position=[x,y,z];
-      flight.velocity=[(x-oldX)/dt,(y-oldY)/dt];
-      positionFlight(transform,flight,out,dt,Math.atan2(Math.min(-.02,y-oldY),x-oldX));
-      if (time===1) {
+      if (wasCutting) {
+        const time=Math.min(1,flight.cutTime/cutDuration);
+        const progress=time*(.78+.22*time);
+        const [cutX,cutY]=flight.cut.advance(progress);
+        const blend=Math.min(1,time/.30);
+        const offset=1-blend*blend*(3-2*blend);
+        const [offsetX,offsetY]=flight.cutOffset;
+        const x=cutX+offsetX*offset, y=cutY+offsetY*offset;
+        const [oldX,oldY,z]=flight.position;
+        flight.position=[x,y,z];
+        flight.velocity=[(x-oldX)/dt,(y-oldY)/dt];
+        positionFlight(transform,flight,out,dt,Math.atan2(Math.min(-.02,y-oldY),x-oldX));
+      }
+      if (flight.cutTime>=cutDuration+restDuration) {
+        flight.cut.explode();
         playGoldExplosion();
         remove(arrow);
       }
