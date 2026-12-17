@@ -20,8 +20,13 @@ test('the verified build accepts the input adapter and rejects unknown binaries'
   vm.runInNewContext(read('build42.js'),context);
   const bridge=context.window.ArchersBridge;
   const bytes=require('node:zlib').gunzipSync(fs.readFileSync(path.join(dir,'Build/crazygames-42.wasm.gz')));
-  const code=await bridge.prepare(bytes);
-  assert.ok(WebAssembly.validate(await code.arrayBuffer()));
+  const code=Buffer.from(await (await bridge.prepare(bytes)).arrayBuffer());
+  assert.ok(WebAssembly.validate(code));
+  // The first native spawn instruction must follow the patched guard.
+  // A stray zero byte here validates but traps on the first rain arrow.
+  const rainSpawn=code.indexOf(Buffer.from('20022a0230210620022a02342107','hex'));
+  assert.ok(rainSpawn>=2);
+  assert.deepEqual(code.subarray(rainSpawn-2,rainSpawn),Buffer.from([0x0f,0x0b]));
   bytes[100]^=1;
   await assert.rejects(bridge.prepare(bytes),/Unknown Archers build/);
 });
@@ -55,7 +60,8 @@ test('two simultaneous touches stay independent and cancel releases held input',
 
 function gameFixture(mode) {
   const callbacks={}, hits=[], positions=[], world=new Map(), rows=[], charged=[], fired=[], held=new Set(), port1={postMessage(){}};
-  const context={URL,document:{baseURI:'https://trbos.github.io/games/archers/',getElementById:()=>({width:100,height:100})},parent:{postMessage(){}},
+  let now=0;
+  const context={URL,performance:{now:()=>now},document:{baseURI:'https://trbos.github.io/games/archers/',getElementById:()=>({width:100,height:100})},parent:{postMessage(){}},
     MessageChannel:class{constructor(){this.port1=port1;this.port2={};}},
     ArchersBridge:{on:(n,fn)=>callbacks[n]=fn},
     clearGoldMelts(){},archersHold:seat=>held.has(seat)};
@@ -115,7 +121,7 @@ function gameFixture(mode) {
   };
   return {godBusy:context.godArrowBusy,fitGun,startGun:actor=>callbacks[27](m,actor+700),grant:data=>port1.onmessage({data}),equip:()=>callbacks[13](m,960),tick,shoot,
     bot:()=>callbacks[10](m,actors[2]),hold:(seat,on)=>on?held.add(seat):held.delete(seat),nock,draw:actor=>f[(actor+96)/4],
-    frame:context.updateArchers,hits,rows,positions,fired,retains:context.retainGodArrow,rainDone:()=>context.rainSourceDone(928),endRain:()=>callbacks[25](m,1000),ammo:actor=>u[(actor+32)/4],
+    frame:context.updateArchers,hits,rows,positions,fired,retains:context.retainGodArrow,rainAction:()=>context.rainAction(928),advance:ms=>{now+=ms;},endRain:()=>callbacks[25](m,1000),ammo:actor=>u[(actor+32)/4],
     stamina:actor=>f[(actor+140)/4],actors};
 }
 test('a grant exposes a separate God Arrow choice, and revoking restores the original ammo',()=>{
@@ -185,7 +191,19 @@ test('No Reload lets a newly nocked gun initialize before releasing it',()=>{
 
 test('Arrow Rain continues beyond its fixed count and ends with the source projectile',()=>{
   const game=gameFixture('pvp');
-  for(let i=0;i<100;i++) assert.equal(game.rainDone(),false);
+  for (let i=0;i<100;i++) {
+    assert.equal(game.rainAction(),0);
+    game.advance(150);
+  }
   game.endRain();
-  assert.equal(game.rainDone(),true);
+  assert.equal(game.rainAction(),1);
+});
+
+test('overlapping Arrow Rain emissions wait for the next spawn opportunity',()=>{
+  const game=gameFixture('pvp');
+  for (let i=0;i<3;i++) assert.equal(game.rainAction(),0);
+  assert.equal(game.rainAction(),2);
+  game.advance(34);
+  assert.equal(game.rainAction(),0);
+  assert.equal(game.rainAction(),2);
 });

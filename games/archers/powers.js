@@ -11,6 +11,8 @@
   const arrowScale=.72;
   const gravity=5;
   const activeRains=new Set(), spentRains=new Set();
+  const rainBurst=3, rainPerSecond=30;
+  let rainCredits=rainBurst, lastRainCheck;
   const radiansToDegrees=180/Math.PI;
   let options = [], mode = '', engine, staminaActor, reloadActor, reloadInput, reloadKeyboard, nativeGame;
   let progress={}, soloGodSlot, soloSlots;
@@ -41,6 +43,7 @@
     selected.fill(false);
     if (next!=='single') soloGodSlot=soloSlots=undefined;
     activeRains.clear();spentRains.clear();
+    rainCredits=rainBurst;lastRainCheck=undefined;
     justNocked.clear();
     mode = next;
     window.clearGoldMelts();
@@ -561,6 +564,8 @@
     flying.delete(arrow);
     gunReady.delete(arrow);
     justNocked.delete(arrow);
+    activeRains.delete(arrow);
+    spentRains.delete(arrow);
   });
   on(27, (m,arrow) => gunReady.add(arrow));
   window.retainGodArrow=arrow=>flying.has(arrow);
@@ -585,6 +590,15 @@
     if (spentRains.delete(arrow)) return true;
     activeRains.add(arrow);
     return false;
+  };
+  window.rainAction=iterator=>{
+    if (window.rainSourceDone(iterator)) return 1;
+    const now=performance.now();
+    rainCredits=Math.min(rainBurst,rainCredits+(now-(lastRainCheck??now))*rainPerSecond/1000);
+    lastRainCheck=now;
+    if (rainCredits<1) return 2;
+    rainCredits--;
+    return 0;
   };
   on(10, (m,actor) => enemies.add(actor));
   on(11, (m,actor) => {

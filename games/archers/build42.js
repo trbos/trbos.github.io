@@ -107,10 +107,19 @@
     changes.push([2532096,2,leb(436+nockGuard.length)],[2532103,0,nockGuard]);
     growth+=nockGuard.length;
 
-    // End an Arrow Rain with its parent projectile instead of a fixed count.
-    const rainGuard=[0x20,0,0x41,...leb(slot+1),0x11,7,0,0x0d,0];
-    const rainDelta=rainGuard.length-9;
-    changes.push([17255996,2,leb(804+rainDelta)],[17256410,9,rainGuard]);
+    // End a finished storm (1), or reuse its normal wait when emissions
+    // are busy (2). Replace the entire original branch, including its depth.
+    const rainGuard=[
+      0x20,0,0x41,...leb(slot+1),0x11,7,0,0x22,4,
+      0x41,1,0x46,0x0d,0,
+      0x20,4,0x41,2,0x46,0x04,0x40,
+      0x20,0,0x41,2,0x36,2,8,
+      0x20,0,0x20,0,0x28,2,20,0x36,2,12,
+      0x20,1,0x41,0xe0,0,0x6a,0x24,0,0x41,1,0x0f,0x0b
+    ];
+    const rainCountCheckBytes=10;
+    const rainDelta=rainGuard.length-rainCountCheckBytes;
+    changes.push([17255996,2,leb(804+rainDelta)],[17256410,rainCountCheckBytes,rainGuard]);
     growth+=rainDelta;
 
     // Expose only the existing Unity methods used by the game adapter.
@@ -165,8 +174,8 @@
     const event = (kind, self, arg) => {
       for (const fn of events.get(kind) || []) fn(engine, self, arg);
     };
-    const blocked=value=>Number(value<0 ? window.godArrowBusy?.(-value)===true : window.rainSourceDone?.(value)===true);
-    const callbacks=new WebAssembly.Instance(adapter,{a:{b:event,c:blocked}}).exports;
+    const decision=value=>value<0 ? Number(window.godArrowBusy?.(-value)===true) : window.rainAction?.(value) ?? 0;
+    const callbacks=new WebAssembly.Instance(adapter,{a:{b:event,c:decision}}).exports;
     module.asm.wh.set(slot,callbacks.b);
     module.asm.wh.set(slot+1,callbacks.c);
   }
