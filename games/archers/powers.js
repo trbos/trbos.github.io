@@ -690,6 +690,24 @@
     engine.asm.playArmorHit(sound,.46,0);
   }
 
+  function moveSplit(transform,flight,out,dt) {
+    const [x,y,z]=flight.position;
+    if (!flight.looseArrow) {
+      const direction=Math.sign(flight.velocity[0]) || 1;
+      const length=flight.tail ? Math.hypot(flight.tail.x,flight.tail.y) : .75;
+      flight.looseArrow={
+        x,y,angle:flight.heading,vx:direction*1.45,vy:2.2,spin:direction*4.2,
+        contacts:[[0,0],[-length*.5,0],[-length,0]],inverseInertia:2.3
+      };
+    }
+    const arrow=flight.looseArrow;
+    flight.cut.move(arrow,dt,(x,y,endX,endY)=>castPlatform(out,x,y,endX,endY));
+    flight.position=[arrow.x,arrow.y,z];
+    flight.velocity=[arrow.vx,arrow.vy];
+    flight.heading=arrow.angle;
+    positionFlight(transform,flight,out,dt,arrow.angle);
+  }
+
   function follow(arrow, flight, out, dt) {
     const {asm,HEAPF32:f}=engine;
     const transform=asm.transform(arrow,0);
@@ -710,9 +728,11 @@
         flight.position=[x,y,z];
         flight.velocity=[(x-oldX)/dt,(y-oldY)/dt];
         positionFlight(transform,flight,out,dt,Math.atan2(Math.min(-.02,y-oldY),x-oldX));
+      } else {
+        moveSplit(transform,flight,out,dt);
       }
       if (flight.cutTime>=cutDuration+restDuration) {
-        flight.cut.explode();
+        flight.cut.explode(flight.position[0],flight.position[1]);
         playGoldExplosion();
         remove(arrow);
       }
@@ -905,7 +925,7 @@
             flying.delete(arrow);
           } else follow(arrow,flight,out,dt);
         }
-      });
+      },64);
     }
     if (window.goldEffectsActive?.()) {
       const camera=engine.asm.camera(0);
