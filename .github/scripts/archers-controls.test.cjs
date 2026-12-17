@@ -55,7 +55,7 @@ test('two simultaneous touches stay independent and cancel releases held input',
 
 function gameFixture(mode) {
   const callbacks={}, hits=[], positions=[], world=new Map(), rows=[], charged=[], fired=[], held=new Set(), port1={postMessage(){}};
-  const context={URL,document:{baseURI:'https://trbos.github.io/games/archers/'},parent:{postMessage(){}},
+  const context={URL,document:{baseURI:'https://trbos.github.io/games/archers/',getElementById:()=>({width:100,height:100})},parent:{postMessage(){}},
     MessageChannel:class{constructor(){this.port1=port1;this.port2={};}},
     ArchersBridge:{on:(n,fn)=>callbacks[n]=fn},
     clearGoldMelts(){},archersHold:seat=>held.has(seat)};
@@ -67,7 +67,7 @@ function gameFixture(mode) {
     stackSave:()=>0,stackRestore(){},stackAlloc:()=>12000,asm:{
       transform:ptr=>ptr,camera:()=>1,
       position:(out,p)=>f.set(world.get(p) || [0,0,0],out/4),
-      project:(out,c,p)=>{f[out/4]=f[p/4];},
+      project:(out,c,p)=>{f[out/4]=f[p/4]+75;f[out/4+1]=f[p/4+1]+50;},
       defeat:target=>hits.push(target),changeStamina:(p,d)=>{f[(p+140)/4]+=d;},
       delta:()=>.04,removeArrow(){},setPosition:(p,out)=>positions.push(Array.from(f.slice(out/4,out/4+2))),simulate(){},initBow(){},getAngles(){},setAngles(){},getScale(){},setScale(){},
       getParent:()=>716,siblingIndex:()=>0,moveSibling(){},cloneString:()=>720,
@@ -106,7 +106,12 @@ function gameFixture(mode) {
     callbacks[14](m);
   };
   put(928,16,968);put(968,16,1000);put(1000,8,1);
-  return {grant:data=>port1.onmessage({data}),equip:()=>callbacks[13](m,960),tick,shoot,
+  const fitGun=actor=>{
+    const arrow=actor+700;
+    put(arrow,16,21);put(arrow,0,4100);put(4100,248,7390);
+    callbacks[3](m,actor+600,arrow);
+  };
+  return {fitGun,startGun:actor=>callbacks[27](m,actor+700),grant:data=>port1.onmessage({data}),equip:()=>callbacks[13](m,960),tick,shoot,
     bot:()=>callbacks[10](m,actors[2]),hold:(seat,on)=>on?held.add(seat):held.delete(seat),nock,draw:actor=>f[(actor+96)/4],
     frame:context.updateArchers,hits,rows,positions,fired,retains:context.retainGodArrow,rainDone:()=>context.rainSourceDone(928),endRain:()=>callbacks[25](m,1000),ammo:actor=>u[(actor+32)/4],
     stamina:actor=>f[(actor+140)/4],actors};
@@ -138,6 +143,10 @@ test('a co-op shot waits for a live enemy and never targets the other player',()
   assert.deepEqual(game.hits,[]);
   for(let i=0;i<210;i++)game.frame();
   assert.equal(game.retains(first+700),true);
+  assert.ok(game.positions.at(-1)[0]<25);
+  const visible=game.positions.length;
+  game.frame();
+  assert.equal(game.positions.length,visible);
   game.bot();for(let i=0;i<130;i++)game.frame();
   assert.deepEqual(game.hits,[bot]);
 });
@@ -152,6 +161,17 @@ test('No Reload fires at full draw on each press without waiting for release',()
   game.hold(1,true);game.tick();game.tick();
   game.hold(1,false);game.tick();
   assert.deepEqual(game.fired,[second,second,second,second]);
+});
+
+test('No Reload lets a newly nocked gun initialize before releasing it',()=>{
+  const game=gameFixture('pvp'),[first]=game.actors;
+  game.grant([{reload:true},{}]);game.tick();
+  game.fitGun(first);game.nock(first);
+  assert.deepEqual(game.fired,[]);
+  game.frame();game.tick();
+  assert.deepEqual(game.fired,[]);
+  game.startGun(first);game.tick();
+  assert.deepEqual(game.fired,[first]);
 });
 
 test('Arrow Rain continues beyond its fixed count and ends with the source projectile',()=>{

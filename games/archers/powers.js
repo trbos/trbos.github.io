@@ -4,6 +4,8 @@
   const port = new MessageChannel();
   const players = new Map(), bows = new Map(), pickers = new Map();
   const regularArrows = new Map(), styles = new Map();
+  const gunReady = new Set(), justNocked = new Set();
+  const canvas = document.getElementById('game');
   const selected = [false, false];
   const enemies = new Set(), flying = new Map();
   const arrowScale=.72;
@@ -38,6 +40,7 @@
     players.clear(); bows.clear(); regularArrows.clear(); enemies.clear();
     selected.fill(false);
     activeRains.clear();spentRains.clear();
+    justNocked.clear();
     mode = next;
     window.clearGoldMelts();
     port.port1.postMessage(mode);
@@ -331,10 +334,10 @@
       if (!byte(reloadActor,93) && held && !asm.uiBlocksInput(word(input,16),0)) {
         asm.tryNock(reloadActor,0);
       }
-      if (byte(reloadActor,93)) {
-        const bow=word(reloadActor,28);
+      const bow=word(reloadActor,28);
+      if (byte(reloadActor,93) && readyToFire(word(bow,40))) {
         chargeBow(bow);
-        // Fire on the press itself. Only rapid-fire inputs have a cooldown float.
+        // Standard arrows fire on the press itself. Only burst inputs have a cooldown float.
         engine.HEAPU8[reloadInput+52]=0;
         asm.fire(reloadActor,0);
         if (byte(bow,36)) engine.HEAPF32[(reloadInput+56)/4]=0;
@@ -342,6 +345,11 @@
     }
     staminaActor=reloadActor=reloadInput=0;
   });
+  function readyToFire(arrow) {
+    if (!arrow || justNocked.has(arrow)) return false;
+    const gunFire = 7390;
+    return word(word(arrow,0),248)!==gunFire || gunReady.has(arrow);
+  }
   function refillStamina(actor) {
     if (!alive(actor)) return;
     const {asm,HEAPF32:f}=engine;
@@ -426,6 +434,8 @@
 
   on(3, (m,bow,arrow) => {
     const actor = bows.get(bow);
+    // Let new specialty projectiles run their native initialization before auto-fire.
+    if (actor && arrow && word(arrow,16)!==0) justNocked.add(arrow);
     if (actor && isGodArrow(actor,arrow)) tintArrow(actor,arrow);
     else restoreStyle(arrow);
   });
@@ -442,7 +452,14 @@
       restoreStyle(arrow);
     }
   });
-  on(6, (m,arrow) => {styles.delete(arrow); flying.delete(arrow); parked.delete(arrow);});
+  on(6, (m,arrow) => {
+    styles.delete(arrow);
+    flying.delete(arrow);
+    parked.delete(arrow);
+    gunReady.delete(arrow);
+    justNocked.delete(arrow);
+  });
+  on(27, (m,arrow) => gunReady.add(arrow));
   window.retainGodArrow=arrow=>flying.has(arrow) || parked.has(arrow);
   on(25,(m,arrow)=>{
     if (activeRains.delete(arrow)) spentRains.add(arrow);
@@ -467,7 +484,7 @@
     players.delete(actor);
     regularArrows.delete(actor);
   });
-  function melt(victim,out) {
+  function melt(victim,arrow,out) {
     const {asm}=engine;
     const camera=asm.camera(0);
     if (camera) {
@@ -478,8 +495,7 @@
         }
         const string=word(word(word(victim,28),16),16);
         if (string && word(string,8)) asm.rendererEnabled(string,0,0);
-        asm.nativeBlood(victim,0);
-        window.meltArcher(points);
+        window.meltArcher(points,project(arrow,camera,out));
       }
     }
     asm.defeat(victim,0,0);
@@ -504,7 +520,7 @@
     const index=out/4;
     if (!flight.position) startFlight(arrow,flight,out);
     flight.elapsed+=dt;
-    if (!flight.target && flight.elapsed>.8) return;
+    if (!flight.target && (flight.waiting || flight.elapsed>.8)) return;
     const [x,y,z]=flight.position;
     let [vx,vy]=flight.velocity;
     const target=flight.target && word(word(flight.target,16),20);
@@ -537,15 +553,31 @@
         flight.position=[x+nearest*stepX,y+nearest*stepY,z];
         flight.velocity=[vx,vy];
         positionFlight(transform,flight,out);
-        melt(flight.target,out);
+        melt(flight.target,arrow,out);
         flying.delete(arrow);
         parked.add(arrow);
         return;
       }
     }
-    flight.position=[x+stepX,y+stepY,z];
+    const next=[x+stepX,y+stepY,z];
+    if (!flight.target && !insideArena(next,out)) {
+      flight.waiting=true;
+      return;
+    }
+    flight.waiting=false;
+    flight.position=next;
     flight.velocity=[vx,vy];
     positionFlight(transform,flight,out);
+  }
+
+  function insideArena(position,out) {
+    const {asm,HEAPF32:f}=engine;
+    const camera=asm.camera(0);
+    if (!camera) return true;
+    f.set(position,out/4);
+    asm.project(out+16,camera,out,0);
+    const [x,y]=f.subarray(out/4+4,out/4+6);
+    return x>=0 && x<=canvas.width && y>=0 && y<=canvas.height;
   }
 
   function startFlight(arrow,flight,out) {
@@ -620,6 +652,7 @@
     if (word(arrow,8)) engine.asm.removeArrow(arrow,0);
   }
   window.updateArchers = () => {
+    justNocked.clear();
     updateScore();
     if (!flying.size) return;
     const dt=Math.min(.06,engine.asm.delta(0));

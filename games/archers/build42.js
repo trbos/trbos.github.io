@@ -70,15 +70,15 @@
     listen(3460116,290,3,25);
     listen(17256802,67,1,26);
 
-    // Arrow.Fire normally queues a seven-second cleanup. Keep that callback
-    // for stock arrows, and let God Arrow use the arena's scene lifetime.
-    const guard=[0x20,0,0x41,...leb(slot+1),0x11,7,0,0x45,0x04,0x40];
-    changes.push([1022875,2,leb(555+guard.length+1)],[1023178,0,guard],[1023207,0,[0x0b]]);
-    growth+=guard.length+1;
+    // GunArrow.Start initializes the muzzle and the normal on-impact sequence.
+    listen(17226524,324,3,27);
+
+    // Remove the seven-second Arrow.Fire expiry. The native arena still cleans
+    // up its own projectiles when they leave the world or the round ends.
+    changes.push([1023178,29,new Uint8Array(29).fill(0x01)]);
 
     // End an Arrow Rain with its parent projectile instead of a fixed count.
-    // Negative arguments distinguish the rain iterator from the flight check.
-    const rainGuard=[0x41,0,0x20,0,0x6b,0x41,...leb(slot+1),0x11,7,0,0x0d,0];
+    const rainGuard=[0x20,0,0x41,...leb(slot+1),0x11,7,0,0x0d,0];
     const rainDelta=rainGuard.length-9;
     changes.push([17255996,2,leb(804+rainDelta)],[17256410,9,rainGuard]);
     growth+=rainDelta;
@@ -100,7 +100,7 @@
       pivot:1759, setPivot:2408, anchored:911, setAnchored:1218,
       sizeDelta:1421, setSizeDelta:1551, rect:902,
       selectArrowButton:48865, unselectArrowButton:48867, pullString:21150,
-      fire:2814, tryNock:6374, keyHeld:2854, uiBlocksInput:6380, nativeBlood:21318, runScore:4367, pvpScore:8633
+      fire:2814, tryNock:6374, keyHeld:2854, uiBlocksInput:6380, runScore:4367, pvpScore:8633
     };
     const exports = [];
     for (const [name, index] of Object.entries(methods)) {
@@ -130,8 +130,8 @@
     const event = (kind, self, arg) => {
       for (const fn of events.get(kind) || []) fn(engine, self, arg);
     };
-    const retained=value=>Number(value<0 ? window.rainSourceDone?.(-value)===true : window.retainGodArrow?.(value)===true);
-    const callbacks=new WebAssembly.Instance(adapter,{a:{b:event,c:retained}}).exports;
+    const rainDone=iterator=>Number(window.rainSourceDone?.(iterator)===true);
+    const callbacks=new WebAssembly.Instance(adapter,{a:{b:event,c:rainDone}}).exports;
     module.asm.wh.set(slot,callbacks.b);
     module.asm.wh.set(slot+1,callbacks.c);
   }
