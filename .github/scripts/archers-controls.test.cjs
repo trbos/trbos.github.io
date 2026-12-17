@@ -216,11 +216,12 @@ test('God Arrow can collide while flying upward',()=>{
 });
 
 test('both halves sweep against platforms from the start of the cut until the burst',()=>{
-  const game={width:100,height:100};
+  const game={width:100,height:100},clips=[];
   const canvas=()=>{
     const canvas={remove(){},setAttribute(){}};
     const paint=new Proxy({
       canvas,
+      rect:(...bounds)=>clips.push(bounds),
       createRadialGradient:()=>({addColorStop(){}}),
       getImageData:(_,__,width,height)=>({data:new Uint8ClampedArray(width*height*4).fill(255)}),
       createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)})
@@ -238,7 +239,7 @@ test('both halves sweep against platforms from the start of the cut until the bu
   let bursts=0;
   const view={x:0,y:0,scaleX:10,scaleY:10};
   assert.equal(context.meltArcher({
-    impact:[50,25],direction:[0,1],view,speed:16,delay:0,onExplode:()=>bursts++,
+    impact:[50,25],direction:[0,1],view,delay:0,onExplode:()=>bursts++,
     line:[],meshes:[{points:[[30,25],[70,25],[70,55],[30,55]],triangles:[0,1,2,0,2,3]}]
   }),true);
 
@@ -251,13 +252,20 @@ test('both halves sweep against platforms from the start of the cut until the bu
   context.updateGoldEffects(view,cast,.05);
   assert.deepEqual([...contacts].sort(),['left','right']);
   assert.equal(bursts,0);
+  const [joined,left,right]=clips;
+  assert(joined[1]>0 && joined[3]>0,'the sprite ahead of the cut is still joined');
+  assert.equal(left[3],joined[1]);
+  assert.equal(right[3],joined[1]);
 
-  for(let i=0;i<3;i++) context.updateGoldEffects(view,cast,.05);
+  for(let i=0;i<13;i++) context.updateGoldEffects(view,cast,.05);
   contacts.clear();
-  for(let i=0;i<5;i++) context.updateGoldEffects(view,cast,.05);
+  clips.length=0;
+  context.updateGoldEffects(view,cast,.05);
+  assert.equal(clips.length,2,'only the separate halves remain after the cut');
+  for(let i=0;i<4;i++) context.updateGoldEffects(view,cast,.05);
   assert.deepEqual([...contacts].sort(),['left','right']);
   assert.equal(bursts,0);
-  for(let i=0;i<3;i++) context.updateGoldEffects(view,cast,.05);
+  context.updateGoldEffects(view,cast,.05);
   assert.equal(bursts,1);
 });
 

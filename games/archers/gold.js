@@ -5,6 +5,7 @@
   const gravity=20;
   const blood=['#80221d','#a82a23','#ca3b2d'];
   const bloodCount=320;
+  const cutDuration=.66;
   const restDuration=.34;
   const cuts=new Set();
   const blasts=[];
@@ -192,9 +193,23 @@
     return cut.start+(cut.image.height-cut.start)*progress;
   }
 
-  function cutPoint(cut,progress) {
-    const [x,y]=worldOffset(cut,cut.seam,cutDepth(cut,progress));
-    return [cut.x+x,cut.y+y];
+  function halfPose(cut,half) {
+    const xAxis=rotate(...worldOffset(cut,1,0),half.angle);
+    const yAxis=rotate(...worldOffset(cut,0,1),half.angle);
+    const [x,y]=rotate(-half.centerX,-half.centerY,half.angle);
+    return [...xAxis,...yAxis,half.x+x,half.y+y];
+  }
+
+  function averagePose(poses) {
+    return poses[0].map((_,i)=>poses.reduce((sum,pose)=>sum+pose[i],0)/poses.length);
+  }
+
+  function posePoint([a,b,c,d,x,y],localX,localY) {
+    return [a*localX+c*localY+x,b*localX+d*localY+y];
+  }
+
+  function cutPoint(cut,progress,pose) {
+    return posePoint(pose,cut.seam,cutDepth(cut,progress));
   }
 
   function splatterHalves(cut) {
@@ -209,8 +224,9 @@
 
   function advanceCut(cut,progress) {
     const remaining=Math.floor(progress*bloodCount);
+    const pose=averagePose(cut.halves.map(half=>halfPose(cut,half)));
     for (;cut.emitted<remaining;cut.emitted++) {
-      const [x,y]=cutPoint(cut,cut.emitted/bloodCount);
+      const [x,y]=cutPoint(cut,cut.emitted/bloodCount,pose);
       const side=cut.emitted%2===0 ? -1 : 1;
       const [vx,vy]=sideVelocity(cut,side*(.8+Math.random()*6.8),Math.random()*3.2-.3);
       emit(x+(Math.random()-.5)*.08,y+(Math.random()-.5)*.05,vx,vy,
@@ -227,12 +243,13 @@
   }
 
   function moveCut(cut,dt,cast) {
-    const end=cut.duration+restDuration;
+    const end=cutDuration+restDuration;
     const elapsed=Math.min(end,cut.elapsed+dt);
     const step=elapsed-Math.max(0,cut.elapsed);
     cut.elapsed=elapsed;
     if (step<=0) return;
-    const progress=Math.min(1,elapsed/cut.duration);
+    const time=Math.min(1,elapsed/cutDuration);
+    const progress=time*(.78+.22*time);
     if (progress>cut.progress) advanceCut(cut,progress);
     for (const half of cut.halves) moveSolid(half,step,cast);
     if (elapsed===end) explodeCut(cut);
@@ -241,11 +258,8 @@
   function explodeCut(cut) {
     cuts.delete(cut);
     cut.onExplode();
-    let [x,y]=cutPoint(cut,1);
-    for (const half of cut.halves) {
-      x+=(half.x-cut.x-half.centerX)/cut.halves.length;
-      y+=(half.y-cut.y-half.centerY)/cut.halves.length;
-    }
+    const pose=averagePose(cut.halves.map(half=>halfPose(cut,half)));
+    const [x,y]=cutPoint(cut,1,pose);
     const burstY=y+.12;
     blasts.push({x,y:burstY,age:0});
     for (let i=0;i<168;i++) {
@@ -284,21 +298,52 @@
   }
 
   function drawCut(cut,view,screenX,screenY) {
-    const image=cut.progress===1 ? cut.image : cut.progress>0 ? fadeToGold(cut) : cut.original;
-    for (const half of cut.halves) {
+    const {progress}=cut;
+    const image=progress===1 ? cut.image : progress>0 ? fadeToGold(cut) : cut.original;
+    const {width,height}=image;
+    const depth=cutDepth(cut,progress);
+    const poses=cut.halves.map(half=>halfPose(cut,half));
+    const joined=averagePose(poses);
+    const draw=([a,b,c,d,x,y],left,top,w,h)=>{
       context.save();
-      context.translate(screenX(half.x),screenY(half.y));
-      context.scale(view.scaleX,view.scaleY);
-      context.rotate(-half.angle);
-      context.translate(-half.centerX,half.centerY);
-      context.scale(1/cut.view.scaleX,1/cut.view.scaleY);
-      context.rotate(cut.angle);
-      const left=half.side<0 ? 0 : cut.seam;
-      const right=half.side<0 ? cut.seam : image.width;
+      context.transform(a*view.scaleX,-b*view.scaleY,c*view.scaleX,-d*view.scaleY,screenX(x),screenY(y));
       context.beginPath();
-      context.rect(left,0,right-left,image.height);
+      context.rect(left,top,w,h);
       context.clip();
       context.drawImage(image,0,0);
+      context.restore();
+    };
+
+    // Keep the part ahead of the cut joined, then ease out the last bit of
+    // attachment so both rendered halves finish at their actual physics poses.
+    if (progress<1) draw(joined,0,depth,width,height-depth);
+    if (depth<=0) return;
+    const release=Math.max(0,(progress-.88)/.12);
+    const blend=release*release*(3-2*release);
+    cut.halves.forEach((half,index)=>{
+      const pose=poses[index];
+      const attached=joined.map((value,i)=>value+(pose[i]-value)*blend);
+      const [frontX,frontY]=posePoint(attached,0,depth);
+      attached[4]=pose[4];
+      attached[5]=pose[5];
+      attached[2]=(frontX-pose[4])/depth;
+      attached[3]=(frontY-pose[5])/depth;
+      const left=half.side<0 ? 0 : cut.seam;
+      const right=half.side<0 ? cut.seam : width;
+      draw(progress===1 ? pose : attached,left,0,right-left,depth);
+    });
+
+    if (progress>0 && progress<1) {
+      const [x,y]=cutPoint(cut,progress,joined);
+      const [tailX,tailY]=posePoint(joined,cut.seam,depth-Math.min(depth,height*.13));
+      context.save();
+      context.globalAlpha=Math.sin(Math.PI*progress)*.8;
+      context.strokeStyle='#ffe49a';
+      context.lineWidth=Math.max(1,view.scaleX*.025);
+      context.beginPath();
+      context.moveTo(screenX(tailX),screenY(tailY));
+      context.lineTo(screenX(x),screenY(y));
+      context.stroke();
       context.restore();
     }
   }
@@ -393,7 +438,7 @@
   };
 
   window.meltArcher=shot=>{
-    const {impact,direction,view,speed,delay,onExplode}=shot;
+    const {impact,direction,view,delay,onExplode}=shot;
     const angle=Math.atan2(direction[1],direction[0])-Math.PI/2;
     const capture=goldImprint(shot,angle);
     if (!capture) return;
@@ -410,7 +455,6 @@
       ...imprint,view,angle,origin,spreadRadius,seam,start,
       x:(screenX-view.x)/view.scaleX,y:(game.height-screenY-view.y)/view.scaleY,
       progress:0,emitted:0,elapsed:-delay,onExplode,
-      duration:Math.hypot(...worldOffset({angle,view},0,image.height-start))/Math.max(.5,speed),
       tint:makeCanvas(image.width,image.height).getContext('2d'),
       blend:makeCanvas(image.width,image.height).getContext('2d')
     };
