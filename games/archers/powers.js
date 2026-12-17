@@ -683,18 +683,33 @@
   function alive(actor) {
     return actor && word(actor,8) && !byte(actor,92);
   }
+  function playGoldExplosion() {
+    const sound=word(word(word(2810568,0),92),0);
+    if (!sound || !word(sound,8)) return;
+    engine.asm.playExplosion(sound,0);
+    engine.asm.playArmorHit(sound,.46,0);
+  }
+
   function follow(arrow, flight, out, dt) {
     const {asm,HEAPF32:f}=engine;
     const transform=asm.transform(arrow,0);
     if (flight.cut) {
       flight.cutTime+=dt;
-      const progress=Math.min(1,flight.cutTime/.42);
-      const [x,y]=flight.cut.advance(progress);
+      const time=Math.min(1,flight.cutTime/.66);
+      const progress=time*(.78+.22*time);
+      const [cutX,cutY]=flight.cut.advance(progress);
+      const blend=Math.min(1,time/.30);
+      const offset=1-blend*blend*(3-2*blend);
+      const [offsetX,offsetY]=flight.cutOffset;
+      const x=cutX+offsetX*offset, y=cutY+offsetY*offset;
       const [oldX,oldY,z]=flight.position;
       flight.position=[x,y,z];
-      flight.velocity=[x-oldX,y-oldY];
-      positionFlight(transform,flight,out);
-      if (progress===1) remove(arrow);
+      flight.velocity=[(x-oldX)/dt,(y-oldY)/dt];
+      positionFlight(transform,flight,out,dt,Math.atan2(Math.min(-.02,y-oldY),x-oldX));
+      if (time===1) {
+        playGoldExplosion();
+        remove(arrow);
+      }
       return;
     }
     const targets=mode==='pvp' ? players : enemies;
@@ -711,7 +726,7 @@
     const [x,y,z]=flight.position;
     let [vx,vy]=flight.velocity;
     const head=flight.target && word(word(flight.target,16),16);
-    let headX,headY;
+    let headX,headY,headingHint;
     if (head && word(head,8)) {
       asm.position(out,asm.transform(head,0),0);
       headX=f[index];
@@ -719,17 +734,20 @@
       const dx=headX-x;
       const height=y-headY;
       if (height<0) flight.diving=false;
-      if (height>=1.7 && Math.abs(dx)<.55 && vy<4) flight.diving=true;
+      if (height>=1.85 && Math.abs(dx)<.58 && vy<3.5) flight.diving=true;
       if (flight.diving) {
-        // Keep the strike steeper than 45 degrees even if the head moves.
-        const slope=Math.max(-.85,Math.min(.85,dx/Math.max(.12,height)));
-        vy=-Math.min(31,Math.max(16,flight.launchSpeed));
-        vx=-vy*slope;
+        // Ease into a steep descent instead of changing velocity at the apex.
+        const speed=Math.min(12,Math.max(8,flight.launchSpeed*.47));
+        const sideways=Math.max(-speed*.7,Math.min(speed*.7,dx*9));
+        const steer=1-Math.exp(-dt*9);
+        vx+=(sideways-vx)*steer;
+        vy+=(-speed-vy)*steer;
+        headingHint=Math.atan2(-speed,sideways);
       } else {
         const rise=headY+2.35-y;
         const distance=Math.hypot(dx,rise);
         const speed=Math.min(flight.launchSpeed,Math.max(5,distance*7));
-        const steer=Math.min(1,dt*(flight.elapsed<.12 ? 4 : 10));
+        const steer=1-Math.exp(-dt*(flight.elapsed<.13 ? 4 : 10));
         vx+=(dx/Math.max(.1,distance)*speed-vx)*steer;
         vy+=(rise/Math.max(.1,distance)*speed-vy)*steer;
       }
@@ -749,22 +767,25 @@
     }
     const stepX=vx*dt, stepY=vy*dt;
     const stepSquared=stepX*stepX+stepY*stepY;
-    if (flight.diving && headX!==undefined && stepSquared>0) {
+    if (flight.diving && headX!==undefined && vy<0 && stepSquared>0) {
       const dx=headX-x,dy=headY-y;
       const nearest=Math.max(0,Math.min(1,(dx*stepX+dy*stepY)/stepSquared));
       if (Math.hypot(dx-nearest*stepX,dy-nearest*stepY)<.30) {
         flight.position=[x+nearest*stepX,y+nearest*stepY,z];
         flight.velocity=[vx,vy];
-        positionFlight(transform,flight,out);
+        positionFlight(transform,flight,out,dt,headingHint);
         flight.cut=melt(flight.target,out);
         flight.cutTime=0;
-        if (!flight.cut) remove(arrow);
+        if (flight.cut) {
+          const [cutX,cutY]=flight.cut.advance(0);
+          flight.cutOffset=[flight.position[0]-cutX,flight.position[1]-cutY];
+        } else remove(arrow);
         return;
       }
     }
     flight.position=[x+stepX,y+stepY,z];
     flight.velocity=[vx,vy];
-    positionFlight(transform,flight,out);
+    positionFlight(transform,flight,out,dt,headingHint);
   }
 
   function arenaHeading(position,vx,vy,out) {
@@ -817,6 +838,7 @@
     const heading=launchSpeed>.5 ? Math.atan2(vy,vx) : flight.direction;
     const speed=Math.min(37,Math.max(18,launchSpeed));
     flight.launchSpeed=speed;
+    flight.heading=heading;
     flight.velocity=[Math.cos(heading)*speed,Math.sin(heading)*speed];
     asm.getAngles(out,transform,0);
     flight.angle=f[index+2];
@@ -834,13 +856,17 @@
     }
   }
 
-  function positionFlight(transform,flight,out) {
+  function positionFlight(transform,flight,out,dt,heading=Math.atan2(flight.velocity[1],flight.velocity[0])) {
     const {asm,HEAPF32:f}=engine;
     const index=out/4;
     const [x,y]=flight.position;
     f.set(flight.position,index);
     asm.setPosition(transform,out,0);
-    const turn=Math.atan2(flight.velocity[1],flight.velocity[0])-flight.direction;
+    const error=heading-flight.heading;
+    const step=Math.atan2(Math.sin(error),Math.cos(error))*Math.min(1,dt*13);
+    const maxTurn=dt*5.2;
+    flight.heading+=Math.max(-maxTurn,Math.min(maxTurn,step));
+    const turn=flight.heading-flight.direction;
     f.set([0,0,flight.angle+turn*radiansToDegrees],index);
     asm.setAngles(transform,out,0);
     const tail=flight.tail;

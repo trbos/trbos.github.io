@@ -119,6 +119,7 @@
       setParent:2179, persistObject:6059, transformPoint:7820,
       rendererActive:12349, activeInHierarchy:1966, sprite:1117,
       spriteVertices:4950, spriteTriangles:7815, cast2D:13633,
+      playExplosion:21226, playArmorHit:4364,
       typeOf:10850, components:2774, rendererEnabled:2446, initButton:21216,
       activeSelf:7835, setActive:837,
       refill:21144, localPosition:1217, setLocalPosition:1867, changeStamina:49341,

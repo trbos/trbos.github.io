@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const game=document.getElementById('game');
-  const gold='#eab537';
+  const molten=['#ffc744','#ffdf79','#ffed9c','#e79a26','#ffb838'];
   const gravity=20;
   const blood=['#80221d','#a82a23','#ca3b2d'];
   const cuts=new Set();
@@ -30,7 +30,7 @@
     const frame=paint.getImageData(0,0,image.width,image.height).data;
     paint.clearRect(0,0,image.width,image.height);
     paint.translate(-left,-top);
-    paint.fillStyle=gold;
+    paint.fillStyle=molten[0];
     for (const {points,triangles} of meshes) {
       paint.beginPath();
       for (let i=0;i<triangles.length;i+=3) {
@@ -42,7 +42,7 @@
       paint.fill();
     }
     if (line.length>1) {
-      paint.strokeStyle=gold;
+      paint.strokeStyle=molten[0];
       paint.lineWidth=Math.max(1,view.scaleX*.028);
       paint.beginPath();
       paint.moveTo(...line[0]);
@@ -168,14 +168,16 @@
     const [x,y]=cutPoint(cut,progress);
     if (progress===1) {
       cuts.delete(cut);
-      blasts.push({x,y,age:0});
-      for (let i=0;i<56;i++) {
-        const angle=Math.random()*2*Math.PI;
-        const speed=2.5+Math.random()*8;
-        emit(x,y,Math.cos(angle)*speed,Math.sin(angle)*speed,.014+Math.random()*.027,gold);
+      const burstY=y+.12;
+      blasts.push({x,y:burstY,age:0});
+      for (let i=0;i<168;i++) {
+        const angle=Math.PI*(Math.random()*1.45-.22);
+        const speed=4+Math.random()*15;
+        const radius=.017+Math.random()*.042;
+        emit(x,burstY,Math.cos(angle)*speed,Math.sin(angle)*speed,radius,molten[i%molten.length]);
       }
       for (const chunk of cut.pieces) {
-        shed(chunk,14);
+        shed(chunk,24);
         chunks.push(chunk);
       }
     }
@@ -184,16 +186,17 @@
 
   function drawCut(cut,view,screenX,screenY) {
     const {width,height}=cut.image;
-    const depth=Math.round(height*cut.progress);
+    const depth=height*cut.progress;
     context.save();
     context.translate(screenX(cut.x),screenY(cut.y));
     context.scale(view.scaleX/cut.view.scaleX,view.scaleY/cut.view.scaleY);
     if (depth<height) context.drawImage(cut.original,0,depth,width,height-depth,0,depth,width,height-depth);
-    const bandSize=Math.max(1,Math.ceil(height/18));
+    const bandSize=Math.max(1,height/48);
     for (const piece of cut.pieces) {
       for (let y=0;y<depth;y+=bandSize) {
         const band=Math.min(bandSize,depth-y);
-        const opening=Math.min(1,(depth-y-band*.5)/(height*.26));
+        const t=Math.min(1,(depth-y-band*.5)/(height*.32));
+        const opening=t*t*(3-2*t);
         const offset=piece.side*opening*.11*cut.view.scaleX;
         context.drawImage(piece.image,0,y,width,band,offset,y,width,band);
       }
@@ -205,17 +208,27 @@
     for (let i=blasts.length-1;i>=0;i--) {
       const blast=blasts[i];
       blast.age+=dt;
-      if (blast.age>.16) {
+      if (blast.age>.30) {
         blasts.splice(i,1);
         continue;
       }
-      const progress=blast.age/.16;
+      const progress=blast.age/.30;
+      const x=screenX(blast.x), y=screenY(blast.y);
+      const radius=view.scaleX*(.18+Math.sqrt(progress)*1.6);
       context.save();
-      context.globalAlpha=1-progress;
-      context.strokeStyle='#ffd977';
-      context.lineWidth=Math.max(1,view.scaleX*.045*(1-progress));
+      context.globalAlpha=(1-progress)**2;
+      const flash=context.createRadialGradient(x,y,0,x,y,radius);
+      flash.addColorStop(0,'#fff2ba');
+      flash.addColorStop(.22,'#ffc453b0');
+      flash.addColorStop(1,'#ff9e1300');
+      context.fillStyle=flash;
       context.beginPath();
-      context.arc(screenX(blast.x),screenY(blast.y),view.scaleX*(.12+progress*.95),0,2*Math.PI);
+      context.arc(x,y,radius,0,2*Math.PI);
+      context.fill();
+      context.strokeStyle='#ffe49a';
+      context.lineWidth=Math.max(1,view.scaleX*.052*(1-progress));
+      context.beginPath();
+      context.arc(x,y,radius*.83,0,2*Math.PI);
       context.stroke();
       context.restore();
     }
