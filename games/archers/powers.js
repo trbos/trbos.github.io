@@ -629,12 +629,6 @@
   });
   on(27, (m,arrow) => gunReady.add(arrow));
   window.retainGodArrow=arrow=>flying.has(arrow);
-  window.godArrowBusy=actor=>{
-    const seat=players.get(actor);
-    if (!active(seat,'god') || !(selected[seat] || (mode==='single' && selectedGodSlot()))) return false;
-    for (const flight of flying.values()) if (flight.seat===seat) return true;
-    return false;
-  };
   on(25,(m,arrow)=>{
     if (activeRains.delete(arrow)) spentRains.add(arrow);
   });

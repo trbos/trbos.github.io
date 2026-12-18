@@ -136,7 +136,7 @@ function gameFixture(mode) {
     world.set(actor+500,[x,y,0]);
     world.set(actor+520,[x,y-1,0]);
   };
-  return {launch,moveActor,godBusy:context.godArrowBusy,fitGun,startGun:actor=>callbacks[27](m,actor+700),grant:data=>port1.onmessage({data}),equip:()=>callbacks[13](m,960),tick,shoot,
+  return {launch,moveActor,fitGun,startGun:actor=>callbacks[27](m,actor+700),grant:data=>port1.onmessage({data}),equip:()=>callbacks[13](m,960),tick,shoot,
     bot:(actor=actors[2])=>callbacks[10](m,actor),hold:(seat,on)=>on?held.add(seat):held.delete(seat),nock,draw:actor=>f[(actor+96)/4],
     frame:context.updateArchers,hits,rows,positions,fired,retains:context.retainGodArrow,rainAction:()=>context.rainAction(928),advance:ms=>{now+=ms;},endRain:()=>callbacks[25](m,1000),ammo:actor=>u[(actor+32)/4],
     stamina:actor=>f[(actor+140)/4],actors};
@@ -151,8 +151,6 @@ test('a grant exposes a separate God Arrow choice, and revoking restores the ori
   game.equip();game.tick();
   assert.equal(game.ammo(first),384);assert.equal(game.ammo(second),320);
   game.launch(second);
-  assert.equal(game.godBusy(second),true);
-  assert.equal(game.godBusy(first),false);
   game.frame();
   assert.deepEqual(game.hits,[]);
   assert.ok(game.positions[0][0]>0 && game.positions[0][0]<2);
@@ -178,16 +176,20 @@ test('a co-op shot ignores the other player and hits a bot along its launch path
   assert.equal(game.retains(first+700),true);
 });
 
-test('a God Arrow pierces multiple targets at full speed',()=>{
+test('several God Arrows can stay in flight and pierce at full speed',()=>{
   const game=gameFixture('coop'),[first,,near,far]=game.actors;
   game.grant([{god:true},{}]);game.tick();game.equip();game.tick();
   game.moveActor(near,3,1.8);game.bot(near);
   game.moveActor(far,6,1.8);game.bot(far);
+  const secondArrow=7680;
   game.launch(first,[0,1.8,0],[180,0]);
+  game.launch(first,[0,5,0],[12,0],secondArrow);
   game.frame();
   assert.deepEqual(game.hits,[near,far]);
   assert.ok(Math.abs(game.positions[0][0]-7.2)<.001);
+  assert.ok(Math.abs(game.positions[1][0]-.48)<.001);
   assert.equal(game.retains(first+700),true);
+  assert.equal(game.retains(secondArrow),true);
 });
 
 test('God Arrow follows gravity without steering toward an off-path enemy',()=>{
@@ -213,13 +215,14 @@ test('God Arrow can collide while flying upward',()=>{
   assert.ok(game.positions.every(([x])=>x===7));
 });
 
-test('both halves sweep against platforms from the start of the cut until the burst',()=>{
-  const game={width:100,height:100},clips=[];
+test('the progressive cut stays suspended until the delayed burst',()=>{
+  const game={width:100,height:100},clips=[],poses=[];
   const canvas=()=>{
     const canvas={remove(){},setAttribute(){}};
     const paint=new Proxy({
       canvas,
       rect:(...bounds)=>clips.push(bounds),
+      transform:(...pose)=>poses.push(pose),
       createRadialGradient:()=>({addColorStop(){}}),
       getImageData:(_,__,width,height)=>({data:new Uint8ClampedArray(width*height*4).fill(255)}),
       createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)})
@@ -241,27 +244,23 @@ test('both halves sweep against platforms from the start of the cut until the bu
     line:[],meshes:[{points:[[30,25],[70,25],[70,55],[30,55]],triangles:[0,1,2,0,2,3]}]
   }),true);
 
-  const contacts=new Set();
-  const cast=(x,y,endX,endY)=>{
-    if (endY>=y) return null;
-    contacts.add(x<5?'left':'right');
-    return {fraction:.6,nx:0,ny:1};
-  };
+  let casts=0;
+  const cast=()=>{casts++;return null;};
   context.updateGoldEffects(view,cast,.05);
-  assert.deepEqual([...contacts].sort(),['left','right']);
   assert.equal(bursts,0);
   const [joined,left,right]=clips;
   assert(joined[1]>0 && joined[3]>0,'the sprite ahead of the cut is still joined');
   assert.equal(left[3],joined[1]);
   assert.equal(right[3],joined[1]);
 
+  const startY=poses[0][5];
   for(let i=0;i<13;i++) context.updateGoldEffects(view,cast,.05);
-  contacts.clear();
   clips.length=0;
   context.updateGoldEffects(view,cast,.05);
-  assert.equal(clips.length,2,'only the separate halves remain after the cut');
+  assert.equal(clips.length,2,'only the separated halves remain after the cut');
   for(let i=0;i<4;i++) context.updateGoldEffects(view,cast,.05);
-  assert.deepEqual([...contacts].sort(),['left','right']);
+  assert(poses.every(pose=>Math.abs(pose[5]-startY)<.00001));
+  assert.equal(casts,0);
   assert.equal(bursts,0);
   context.updateGoldEffects(view,cast,.05);
   assert.equal(bursts,1);
