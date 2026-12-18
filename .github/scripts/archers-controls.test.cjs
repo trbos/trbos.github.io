@@ -215,7 +215,7 @@ test('God Arrow can collide while flying upward',()=>{
   assert.ok(game.positions.every(([x])=>x===7));
 });
 
-test('the suspended cut advances with the arrow before the delayed burst',()=>{
+test('the target stays suspended during the cut, then both halves fall and collide before the burst',()=>{
   const game={width:100,height:100},clips=[],poses=[];
   const canvas=()=>{
     const canvas={remove(){},setAttribute(){}};
@@ -246,7 +246,16 @@ test('the suspended cut advances with the arrow before the delayed burst',()=>{
   assert.equal(hit(160,.02),true);
 
   let casts=0;
-  const cast=()=>{casts++;return null;};
+  const contacts=new Set();
+  const floor=4.16;
+  const cast=(x,y,endX,endY)=>{
+    casts++;
+    if (y<floor || endY>=floor) return null;
+    const fraction=(y-floor)/(y-endY);
+    const hitX=x+(endX-x)*fraction;
+    contacts.add(hitX<5?'left':'right');
+    return {fraction,x:hitX,y:floor,nx:0,ny:1};
+  };
   context.updateGoldEffects(view,cast,.05);
   assert.equal(bursts,0);
   const [joined,,left,,right]=clips;
@@ -258,15 +267,17 @@ test('the suspended cut advances with the arrow before the delayed burst',()=>{
 
   const startY=poses[0][5];
   for(let i=0;i<3;i++) context.updateGoldEffects(view,cast,.05);
-  clips.length=0;
+  assert(poses.every(pose=>Math.abs(pose[5]-startY)<.00001));
+  assert.equal(casts,0,'collision sweeps begin only after the blade has passed');
+  clips.length=poses.length=0;
   context.updateGoldEffects(view,cast,.05);
   assert.equal(clips.length,4,'the edges are still opening just after the arrow clears');
+  assert(poses.every(pose=>pose[5]>startY),'both halves begin falling as the opening continues');
   clips.length=0;
   context.updateGoldEffects(view,cast,.05);
-  assert.equal(clips.length,2,'both halves settle for the rest of the pause');
+  assert.equal(clips.length,2,'the separate halves keep moving during the pause');
   for(let i=0;i<5;i++) context.updateGoldEffects(view,cast,.05);
-  assert(poses.every(pose=>Math.abs(pose[5]-startY)<.00001));
-  assert.equal(casts,0);
+  assert.deepEqual([...contacts].sort(),['left','right']);
   assert.equal(bursts,0);
   context.updateGoldEffects(view,cast,.05);
   assert.equal(bursts,1);

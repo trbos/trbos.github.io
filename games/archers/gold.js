@@ -108,8 +108,21 @@
     }
     return [left,right].flatMap((points,index)=>{
       if (!points.length) return [];
+      const side=index===0 ? -1 : 1;
+      const top=[],bottom=[];
+      let sumX=0,sumY=0;
+      for (const point of points) {
+        sumX+=point.x;
+        sumY+=point.y;
+        const column=Math.floor(point.x/Math.max(1,width/8));
+        top[column]??=point;
+        bottom[column]=point;
+      }
+      const origin=posePoint(cut.pose,sumX/points.length,sumY/points.length);
       return [{
-        side:index===0 ? -1 : 1,
+        side,origin,offset:halfOffset(cut,side),
+        x:origin[0],y:origin[1],angle:0,vx:0,vy:0,spin:0,
+        contacts:[...top.filter(Boolean),...bottom.filter(Boolean)],
         samples:Array.from({length:248},()=>points[Math.floor(Math.random()*points.length)])
       }];
     });
@@ -154,16 +167,22 @@
     return posePoint(cut.pose,cut.seam,cutDepth(cut,progress));
   }
 
+  function halfTransform(half,[a,b,c,d,x,y]) {
+    const [ox,oy]=rotate(x-half.origin[0],y-half.origin[1],half.angle);
+    return [...rotate(a,b,half.angle),...rotate(c,d,half.angle),half.x+ox,half.y+oy];
+  }
+
   function splatterHalves(cut) {
     for (const half of cut.halves) {
       const pose=cut.pose.slice();
-      const [dx,dy]=halfOffset(cut,half.side);
-      pose[4]+=dx;
-      pose[5]+=dy;
+      pose[4]+=half.offset[0];
+      pose[5]+=half.offset[1];
+      const transform=halfTransform(half,pose);
       for (const {x,y,color} of half.samples) {
-        const [worldX,worldY]=posePoint(pose,x,y);
+        const [worldX,worldY]=posePoint(transform,x,y);
         const [vx,vy]=sideVelocity(cut,half.side*(2+Math.random()*9),(Math.random()-.25)*7);
-        emit(worldX,worldY,vx,vy,.014+Math.random()*.025,color);
+        emit(worldX,worldY,half.vx+vx-half.spin*(worldY-half.y),
+          half.vy+vy+half.spin*(worldX-half.x),.014+Math.random()*.025,color);
       }
     }
   }
@@ -199,18 +218,78 @@
     return elapsed>=duration ? 1 : (speed+acceleration*elapsed*.5)*elapsed/(cut.image.height-cut.start);
   }
 
-  function moveCut(cut,dt) {
-    const end=cut.motion.duration+restDuration;
+  function openingState(cut,elapsed) {
+    return {
+      depth:cutDepth(cut,bladeProgress(cut,elapsed-openingDuration)),
+      amount:Math.min(1,elapsed/openingDuration),
+      tip:Math.max(0,Math.min(1,(elapsed-cut.motion.duration)/openingDuration))
+    };
+  }
+
+  function contactOffset(cut,half,point,opening,angle) {
+    const [x,y]=posePoint(cut.pose,point.x,point.y);
+    const height=cut.image.height;
+    const amount=point.y<=opening.depth ? opening.amount :
+      opening.amount+(opening.tip-opening.amount)*(point.y-opening.depth)/(height-opening.depth);
+    return rotate(x-half.origin[0]+half.offset[0]*amount,
+      y-half.origin[1]+half.offset[1]*amount,angle);
+  }
+
+  function moveHalf(cut,half,dt,from,to,cast) {
+    const {x,y,angle,vx,spin}=half;
+    const vy=half.vy-gravity*dt;
+    const dx=vx*dt,dy=vy*dt,turn=spin*dt;
+    let impact,lever;
+    for (const point of half.contacts) {
+      const [startX,startY]=contactOffset(cut,half,point,from,angle);
+      const [endX,endY]=contactOffset(cut,half,point,to,angle+turn);
+      const hit=cast(x+startX,y+startY,x+dx+endX,y+dy+endY);
+      if (hit && (!impact || hit.fraction<impact.fraction)) {
+        impact=hit;
+        lever=[startX+(endX-startX)*hit.fraction,startY+(endY-startY)*hit.fraction];
+      }
+    }
+    const fraction=impact?.fraction ?? 1;
+    half.x+=dx*fraction;
+    half.y+=dy*fraction;
+    half.angle+=turn*fraction;
+    half.vy=vy;
+    if (impact) {
+      const {nx,ny}=impact;
+      const arm=lever[0]*ny-lever[1]*nx;
+      const inverseInertia=1.9;
+      const closing=Math.min(0,vx*nx+vy*ny+spin*arm);
+      const impulse=-1.42*closing/(1+arm*arm*inverseInertia);
+      half.x+=nx*.018;
+      half.y+=ny*.018;
+      half.vx=(vx+impulse*nx)*.9;
+      half.vy=(vy+impulse*ny)*.9;
+      half.spin=(spin+impulse*arm*inverseInertia)*.88;
+    }
+  }
+
+  function moveCut(cut,dt,cast) {
+    const {duration}=cut.motion;
+    const end=duration+restDuration;
+    const release=Math.max(duration,cut.elapsed);
     cut.elapsed=Math.min(end,cut.elapsed+dt);
     const progress=bladeProgress(cut,cut.elapsed);
     if (progress>cut.progress) advanceCut(cut,progress);
+    if (cut.elapsed>release) {
+      const from=openingState(cut,release), to=openingState(cut,cut.elapsed);
+      for (const half of cut.halves) moveHalf(cut,half,cut.elapsed-release,from,to,cast);
+    }
     if (cut.elapsed===end) explodeCut(cut);
   }
 
   function explodeCut(cut) {
     cuts.delete(cut);
     cut.onExplode();
-    const [x,y]=cutPoint(cut,1);
+    let [x,y]=cutPoint(cut,1);
+    for (const half of cut.halves) {
+      x+=(half.x-half.origin[0])/cut.halves.length;
+      y+=(half.y-half.origin[1])/cut.halves.length;
+    }
     const burstY=y+.12;
     blasts.push({x,y:burstY,age:0});
     for (let i=0;i<168;i++) {
@@ -271,18 +350,16 @@
 
     // The leading edge follows the blade. Behind it the cut opens over a
     // few frames, so a shot that crosses in one frame still shows a sweep.
-    const openDepth=cutDepth(cut,bladeProgress(cut,elapsed-openingDuration));
-    const opening=Math.min(1,elapsed/openingDuration);
-    const atExit=Math.max(0,Math.min(1,(elapsed-cut.motion.duration)/openingDuration));
+    const {depth:openDepth,amount:opening,tip:atExit}=openingState(cut,elapsed);
     const image=progress===1 ? cut.image : fadeToGold(cut);
-    for (const {side} of cut.halves) {
-      const left=side<0 ? 0 : cut.seam;
-      const right=side<0 ? cut.seam : width;
-      const [dx,dy]=halfOffset(cut,side);
+    for (const half of cut.halves) {
+      const left=half.side<0 ? 0 : cut.seam;
+      const right=half.side<0 ? cut.seam : width;
+      const [dx,dy]=half.offset;
       const opened=pose.slice();
       opened[4]+=dx*opening;
       opened[5]+=dy*opening;
-      draw(image,opened,left,0,right-left,openDepth);
+      draw(image,halfTransform(half,opened),left,0,right-left,openDepth);
 
       const band=depth-openDepth;
       if (band<=0) continue;
@@ -292,7 +369,7 @@
       openingPose[3]+=dy*rate;
       openingPose[4]-=dx*rate*openDepth;
       openingPose[5]-=dy*rate*openDepth;
-      draw(image,openingPose,left,openDepth,right-left,band);
+      draw(image,halfTransform(half,openingPose),left,openDepth,right-left,band);
     }
 
     if (atExit<1) {
@@ -381,7 +458,7 @@
     const screenY=y=>layer.height-view.y-y*view.scaleY;
     context.clearRect(0,0,layer.width,layer.height);
     for (const cut of cuts) {
-      if (step>0) moveCut(cut,step);
+      if (step>0) moveCut(cut,step,cast);
       if (cuts.has(cut)) drawCut(cut,view,screenX,screenY);
     }
     particles=particles.filter(particle=>{
