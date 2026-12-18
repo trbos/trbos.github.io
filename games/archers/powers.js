@@ -789,6 +789,58 @@
     return {x:f[i+2],y:f[i+3],nx:f[i+4],ny:f[i+5],fraction:f[i+7]};
   }
 
+  function objectName(object) {
+    const str=engine.asm.objectName(object,0);
+    const start=(str+12)/2;
+    return str ? String.fromCharCode(...engine.HEAPU16.subarray(start,start+word(str,8))) : '';
+  }
+
+  function solidGround(collider) {
+    const {asm}=engine;
+    if (!collider || !word(collider,8)) return false;
+    if (asm.objectLayer(asm.gameObject(collider,0),0)===1) return true;
+    const name=objectName(collider);
+    const tower=/^Tower(?:[.( ]|$)/;
+    if (tower.test(name)) return true;
+    const parent=name==='Border' && asm.getParent(asm.transform(collider,0),0);
+    return Boolean(parent && tower.test(objectName(parent)));
+  }
+
+  function chunkCaster(out) {
+    const {asm}=engine;
+    const layers=3; // Native jump ground and the solid tower colliders.
+    const ground=new Map();
+    let hits;
+    return (x,y,endX,endY)=>{
+      const dx=endX-x,dy=endY-y,distance=Math.hypot(dx,dy);
+      if (distance<.001) return null;
+      if (!hits) {
+        // RaycastHit2D[] is the same managed array the native multi-hit ray uses.
+        const type=2811344;
+        asm.loadMetadata(type);
+        hits=asm.newArray(word(type,0),64);
+        engine.HEAPU32[(out+64)/4]=hits;
+      }
+      engine.HEAPF32.set([x,y,dx/distance,dy/distance],out/4+12);
+      const count=asm.cast2DAll(out+48,out+56,hits,distance,layers,0);
+      const {HEAPF32:f,HEAPU32:u}=engine;
+      let closest,limit=Infinity;
+      for (let n=0;n<count;n++) {
+        const i=(hits+16+n*36)/4;
+        const fraction=f[i+7],id=u[i+8];
+        if (!id || fraction<=0 || fraction>=limit) continue;
+        // Characters share the tower's layer. Check the collider before
+        // accepting it so a corpse or another archer can't hide the ledge.
+        if (!ground.has(id)) ground.set(id,solidGround(asm.objectById(id,0)));
+        if (!ground.get(id)) continue;
+        closest=i;
+        limit=fraction;
+      }
+      if (closest===undefined) return null;
+      return {x:f[closest+2],y:f[closest+3],nx:f[closest+4],ny:f[closest+5],fraction:limit};
+    };
+  }
+
   function alive(actor) {
     return actor && word(actor,8) && !byte(actor,92);
   }
@@ -931,8 +983,8 @@
       const camera=engine.asm.camera(0);
       if (camera) withVector(out=>{
         const view=effectView(camera,out);
-        window.updateGoldEffects(view,(x,y,endX,endY)=>castPlatform(out,x,y,endX,endY),dt);
-      },64);
+        window.updateGoldEffects(view,(x,y,endX,endY)=>castPlatform(out,x,y,endX,endY),dt,chunkCaster(out));
+      },72);
     }
   };
 })();

@@ -129,6 +129,8 @@
       rendererActive:12349, activeInHierarchy:1966, sprite:1117,
       partCollider:3912, colliderBounds:9211,
       spriteVertices:4950, spriteTriangles:7815, cast2D:13633,
+      cast2DAll:13632, loadMetadata:433, newArray:450, objectById:3288,
+      objectName:929, objectLayer:11351,
       playExplosion:21226, playArmorHit:4364,
       typeOf:10850, components:2774, rendererEnabled:2446, initButton:21216,
       activeSelf:7835, setActive:837,

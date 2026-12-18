@@ -514,7 +514,7 @@
     removeLayer();
   };
   window.goldEffectsActive=()=>Boolean(layer);
-  window.updateGoldEffects=(view,cast,step)=>{
+  window.updateGoldEffects=(view,cast,step,castChunks=cast)=>{
     const now=performance.now();
     const dt=lastFrame===undefined ? 0 : Math.min(.055,Math.max(0,(now-lastFrame)/1000));
     lastFrame=now;
@@ -524,7 +524,7 @@
     const screenY=y=>layer.height-view.y-y*view.scaleY;
     context.clearRect(0,0,layer.width,layer.height);
     for (const cut of cuts) {
-      if (step>0) moveCut(cut,step,cast);
+      if (step>0) moveCut(cut,step,castChunks);
       if (cuts.has(cut)) drawCut(cut,view,screenX,screenY);
     }
     particles=particles.filter(particle=>{

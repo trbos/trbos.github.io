@@ -139,7 +139,13 @@ function gameFixture(mode) {
   return {launch,moveActor,fitGun,startGun:actor=>callbacks[27](m,actor+700),grant:data=>port1.onmessage({data}),equip:()=>callbacks[13](m,960),tick,shoot,
     bot:(actor=actors[2])=>callbacks[10](m,actor),hold:(seat,on)=>on?held.add(seat):held.delete(seat),nock,draw:actor=>f[(actor+96)/4],
     frame:context.updateArchers,hits,rows,positions,fired,retains:context.retainGodArrow,rainAction:()=>context.rainAction(928),advance:ms=>{now+=ms;},endRain:()=>callbacks[25](m,1000),ammo:actor=>u[(actor+32)/4],
-    stamina:actor=>f[(actor+140)/4],actors};
+    stamina:actor=>f[(actor+140)/4],actors,engine:m,
+    effectFrame(draw){
+      context.goldEffectsActive=()=>true;
+      context.updateGoldEffects=draw;
+      context.updateArchers();
+    }};
+
 }
 test('a grant exposes a separate God Arrow choice, and revoking restores the original ammo',()=>{
   const game=gameFixture('pvp'),[first,second]=game.actors;
@@ -213,6 +219,42 @@ test('God Arrow can collide while flying upward',()=>{
   for(let i=0;i<12;i++)game.frame();
   assert.deepEqual(game.hits,[bot]);
   assert.ok(game.positions.every(([x])=>x===7));
+});
+
+test('the chunk ray hits a raised tower border behind an archer',()=>{
+  const game=gameFixture('pvp');
+  const {asm,HEAPU32:u,HEAPU16:text,HEAPF32:f}=game.engine;
+  const floor=8000,archer=8100,border=8200,tower=8300,hits=13000;
+  for (const [object,name] of [[floor,'Ground'],[archer,'Foot'],[border,'Border'],[tower,'Tower.2']]) {
+    const str=object+32;
+    u[(object+8)/4]=1;
+    u[(str+8)/4]=name.length;
+    text.set(Array.from(name,c=>c.charCodeAt(0)),(str+12)/2);
+  }
+  Object.assign(asm,{
+    loadMetadata(){},
+    newArray:()=>hits,
+    objectById:id=>id,
+    objectName:object=>object+32,
+    objectLayer:object=>object===floor ? 1 : 0,
+    getParent:object=>object===border ? tower : 0,
+    cast2DAll:(origin,direction,array,length,mask)=>{
+      assert.equal(mask,3);
+      assert.equal(array,hits);
+      const surfaces=[[floor,0,.75],[archer,1.5,.375],[border,1,.5]];
+      surfaces.forEach(([collider,y,fraction],n)=>{
+        const i=(array+16+n*36)/4;
+        f.set([0,y,0,1],i+2);
+        f[i+7]=fraction;
+        u[i+8]=collider;
+      });
+      return surfaces.length;
+    }
+  });
+  game.effectFrame((view,cast,step,castChunks)=>{
+    assert.equal(cast(0,3,0,-1),null);
+    assert.equal(castChunks(0,3,0,-1).y,1);
+  });
 });
 
 test('the target stays suspended during the cut, then both halves fall and collide before the burst',()=>{
