@@ -5,6 +5,7 @@
   const gravity=20;
   const blood=['#80221d','#a82a23','#ca3b2d'];
   const bloodCount=320;
+  const openingDuration=.055;
   const restDuration=.34;
   const cuts=new Set();
   const blasts=[];
@@ -139,13 +140,10 @@
     return cut.start+(cut.image.height-cut.start)*progress;
   }
 
-  function halfPose(cut,side) {
-    const pose=cut.pose.slice();
-    const [dx,dy]=sideVelocity(cut,side*.21*cut.progress**1.7,0);
-    pose[4]+=dx;
+  function halfOffset(cut,side) {
+    const [dx,dy]=sideVelocity(cut,side*.21,0);
     // Near-horizontal cuts lift the upper half while the lower half stays put.
-    pose[5]+=Math.max(0,dy);
-    return pose;
+    return [dx,Math.max(0,dy)];
   }
 
   function posePoint([a,b,c,d,x,y],localX,localY) {
@@ -158,7 +156,10 @@
 
   function splatterHalves(cut) {
     for (const half of cut.halves) {
-      const pose=halfPose(cut,half.side);
+      const pose=cut.pose.slice();
+      const [dx,dy]=halfOffset(cut,half.side);
+      pose[4]+=dx;
+      pose[5]+=dy;
       for (const {x,y,color} of half.samples) {
         const [worldX,worldY]=posePoint(pose,x,y);
         const [vx,vy]=sideVelocity(cut,half.side*(2+Math.random()*9),(Math.random()-.25)*7);
@@ -192,15 +193,18 @@
     return {speed,acceleration,duration:2*distance/(speed+Math.sqrt(exitSpeedSquared))};
   }
 
-  function moveCut(cut,dt) {
+  function bladeProgress(cut,elapsed) {
+    if (elapsed<=0) return 0;
     const {duration,speed,acceleration}=cut.motion;
-    const end=duration+restDuration;
-    const elapsed=Math.min(end,cut.elapsed+dt);
-    cut.elapsed=elapsed;
-    if (elapsed<=0) return;
-    const progress=elapsed>=duration ? 1 : (speed+acceleration*elapsed*.5)*elapsed/(cut.image.height-cut.start);
+    return elapsed>=duration ? 1 : (speed+acceleration*elapsed*.5)*elapsed/(cut.image.height-cut.start);
+  }
+
+  function moveCut(cut,dt) {
+    const end=cut.motion.duration+restDuration;
+    cut.elapsed=Math.min(end,cut.elapsed+dt);
+    const progress=bladeProgress(cut,cut.elapsed);
     if (progress>cut.progress) advanceCut(cut,progress);
-    if (elapsed===end) explodeCut(cut);
+    if (cut.elapsed===end) explodeCut(cut);
   }
 
   function explodeCut(cut) {
@@ -245,12 +249,10 @@
   }
 
   function drawCut(cut,view,screenX,screenY) {
-    const {progress}=cut;
-    const image=progress===1 ? cut.image : progress>0 ? fadeToGold(cut) : cut.original;
-    const {width,height}=image;
-    const depth=cutDepth(cut,progress);
-    const joined=cut.pose;
-    const draw=([a,b,c,d,x,y],left,top,w,h)=>{
+    const {progress,elapsed,pose}=cut;
+    const {width,height}=cut.image;
+    const draw=(image,[a,b,c,d,x,y],left,top,w,h)=>{
+      if (w<=0 || h<=0) return;
       context.save();
       context.transform(a*view.scaleX,-b*view.scaleY,c*view.scaleX,-d*view.scaleY,screenX(x),screenY(y));
       context.beginPath();
@@ -260,30 +262,44 @@
       context.restore();
     };
 
-    // Keep the part ahead of the cut joined, then ease out the last bit of
-    // attachment so both rendered halves finish in their suspended positions.
-    if (progress<1) draw(joined,0,depth,width,height-depth);
-    if (depth<=0) return;
-    const release=Math.max(0,(progress-.88)/.12);
-    const blend=release*release*(3-2*release);
-    cut.halves.forEach(half=>{
-      const pose=halfPose(cut,half.side);
-      const attached=joined.map((value,i)=>value+(pose[i]-value)*blend);
-      const [frontX,frontY]=posePoint(attached,0,depth);
-      attached[4]=pose[4];
-      attached[5]=pose[5];
-      attached[2]=(frontX-pose[4])/depth;
-      attached[3]=(frontY-pose[5])/depth;
-      const left=half.side<0 ? 0 : cut.seam;
-      const right=half.side<0 ? cut.seam : width;
-      draw(progress===1 ? pose : attached,left,0,right-left,depth);
-    });
+    if (progress===0) {
+      draw(cut.original,pose,0,0,width,height);
+      return;
+    }
+    const depth=cutDepth(cut,progress);
+    draw(cut.original,pose,0,depth,width,height-depth);
 
-    if (progress>0 && progress<1) {
+    // The leading edge follows the blade. Behind it the cut opens over a
+    // few frames, so a shot that crosses in one frame still shows a sweep.
+    const openDepth=cutDepth(cut,bladeProgress(cut,elapsed-openingDuration));
+    const opening=Math.min(1,elapsed/openingDuration);
+    const atExit=Math.max(0,Math.min(1,(elapsed-cut.motion.duration)/openingDuration));
+    const image=progress===1 ? cut.image : fadeToGold(cut);
+    for (const {side} of cut.halves) {
+      const left=side<0 ? 0 : cut.seam;
+      const right=side<0 ? cut.seam : width;
+      const [dx,dy]=halfOffset(cut,side);
+      const opened=pose.slice();
+      opened[4]+=dx*opening;
+      opened[5]+=dy*opening;
+      draw(image,opened,left,0,right-left,openDepth);
+
+      const band=depth-openDepth;
+      if (band<=0) continue;
+      const rate=(atExit-opening)/band;
+      const openingPose=opened.slice();
+      openingPose[2]+=dx*rate;
+      openingPose[3]+=dy*rate;
+      openingPose[4]-=dx*rate*openDepth;
+      openingPose[5]-=dy*rate*openDepth;
+      draw(image,openingPose,left,openDepth,right-left,band);
+    }
+
+    if (atExit<1) {
       const [x,y]=cutPoint(cut,progress);
-      const [tailX,tailY]=posePoint(joined,cut.seam,depth-Math.min(depth,height*.13));
+      const [tailX,tailY]=posePoint(pose,cut.seam,depth-Math.min(depth,height*.16));
       context.save();
-      context.globalAlpha=Math.sin(Math.PI*progress)*.8;
+      context.globalAlpha=(.55+.35*Math.sin(Math.PI*progress))*(1-atExit);
       context.strokeStyle='#ffe49a';
       context.lineWidth=Math.max(1,view.scaleX*.025);
       context.beginPath();

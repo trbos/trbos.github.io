@@ -239,32 +239,51 @@ test('the suspended cut advances with the arrow before the delayed burst',()=>{
 
   let bursts=0;
   const view={x:0,y:0,scaleX:10,scaleY:10};
-  assert.equal(context.meltArcher({
-    impact:[50,25],direction:[0,160],view,gravity:5,delay:.02,onExplode:()=>bursts++,
+  const hit=(speed,delay)=>context.meltArcher({
+    impact:[50,25],direction:[0,speed],view,gravity:5,delay,onExplode:()=>bursts++,
     line:[],meshes:[{points:[[30,25],[70,25],[70,55],[30,55]],triangles:[0,1,2,0,2,3]}]
-  }),true);
+  });
+  assert.equal(hit(160,.02),true);
 
   let casts=0;
   const cast=()=>{casts++;return null;};
   context.updateGoldEffects(view,cast,.05);
   assert.equal(bursts,0);
-  const [joined,left,right]=clips;
+  const [joined,,left,,right]=clips;
   const travel=.03*160+.5*50*.03**2;
   assert.ok(Math.abs(joined[1]-(2+travel))<.00001);
   assert(joined[3]>0,'the sprite ahead of the cut is still joined');
-  assert.equal(left[3],joined[1]);
-  assert.equal(right[3],joined[1]);
+  assert.equal(left[1]+left[3],joined[1]);
+  assert.equal(right[1]+right[3],joined[1]);
 
   const startY=poses[0][5];
   for(let i=0;i<3;i++) context.updateGoldEffects(view,cast,.05);
   clips.length=0;
   context.updateGoldEffects(view,cast,.05);
-  assert.equal(clips.length,2,'only the separated halves remain after the cut');
-  for(let i=0;i<6;i++) context.updateGoldEffects(view,cast,.05);
+  assert.equal(clips.length,4,'the edges are still opening just after the arrow clears');
+  clips.length=0;
+  context.updateGoldEffects(view,cast,.05);
+  assert.equal(clips.length,2,'both halves settle for the rest of the pause');
+  for(let i=0;i<5;i++) context.updateGoldEffects(view,cast,.05);
   assert(poses.every(pose=>Math.abs(pose[5]-startY)<.00001));
   assert.equal(casts,0);
   assert.equal(bursts,0);
   context.updateGoldEffects(view,cast,.05);
+  assert.equal(bursts,1);
+
+  context.clearGoldMelts();
+  assert.equal(hit(3200,0),true);
+  function exitEdge() {
+    clips.length=poses.length=0;
+    context.updateGoldEffects(view,cast,1/60);
+    assert.equal(clips.length,4,'a one-frame pass still leaves an opening sweep');
+    const [,y,,height]=clips[1];
+    const [, , shear, , offset]=poses[1];
+    return shear*(y+height)+offset;
+  }
+  const firstEdge=exitEdge();
+  const secondEdge=exitEdge();
+  assert(secondEdge<firstEdge,'the left edge opens farther on the next frame');
   assert.equal(bursts,1);
 });
 
