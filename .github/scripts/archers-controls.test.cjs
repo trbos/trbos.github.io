@@ -59,7 +59,7 @@ test('two simultaneous touches stay independent and cancel releases held input',
 });
 
 function gameFixture(mode) {
-  const callbacks={}, hits=[], positions=[], world=new Map(), rows=[], charged=[], fired=[], held=new Set(), port1={postMessage(){}};
+  const callbacks={}, hits=[], positions=[], world=new Map(), velocity=new Map(), rows=[], charged=[], fired=[], held=new Set(), port1={postMessage(){}};
   let now=0;
   const context={URL,performance:{now:()=>now},document:{baseURI:'https://trbos.github.io/games/archers/',getElementById:()=>({width:100,height:100})},parent:{postMessage(){}},
     MessageChannel:class{constructor(){this.port1=port1;this.port2={};}},
@@ -72,9 +72,13 @@ function gameFixture(mode) {
   const m={HEAPU32:u,HEAPF32:f,HEAPU8:b,HEAP32:new Int32Array(buffer),HEAPU16:new Uint16Array(buffer),
     stackSave:()=>0,stackRestore(){},stackAlloc:()=>12000,asm:{
       transform:ptr=>ptr,camera:()=>1,
+      velocity:(out,p)=>f.set(velocity.get(p) || [0,0],out/4),
+      partCollider:ptr=>ptr,
+      colliderBounds:(out,p)=>f.set([...world.get(p),.25,.3,0],out/4),
+      cast2D:out=>u.fill(0,out/4,out/4+9),
       position:(out,p)=>f.set(world.get(p) || [0,0,0],out/4),
       project:(out,c,p)=>{f[out/4]=f[p/4]+75;f[out/4+1]=f[p/4+1]+50;},
-      defeat:target=>hits.push(target),changeStamina:(p,d)=>{f[(p+140)/4]+=d;},
+      defeat:target=>{hits.push(target);b[target+92]=1;},changeStamina:(p,d)=>{f[(p+140)/4]+=d;},
       delta:()=>.04,removeArrow(){},setPosition:(p,out)=>positions.push(Array.from(f.slice(out/4,out/4+2))),simulate(){},initBow(){},getAngles(){},setAngles(){},getScale(){},setScale(){},
       getParent:()=>716,setParent(){},persistObject(){},destroy(){},siblingIndex:()=>0,moveSibling(){},cloneString:()=>720,
       cloneInto:ptr=>ptr===256 ? 768 : 880,anchorsMin(){},setAnchorsMin(){},
@@ -93,13 +97,14 @@ function gameFixture(mode) {
   put(768,8,1);put(768,16,960);put(768,24,400);put(768,32,415);
   if(mode==='pvp'){callbacks[9](m,64);callbacks[7](m,64,0);}
   else {put(64,36,448);b[448+60]=1;callbacks[8](m,64,0);}
-  const actors=[1024,2048,3072];
+  const actors=[1024,2048,3072,5120];
   for(const [i,actor] of actors.entries()){
-    put(actor,8,1);put(actor,16,actor+300);put(actor+300,16,actor+500);put(actor+500,8,1);
+    put(actor,8,1);put(actor,16,actor+300);put(actor+300,12,2);put(actor+300,16,actor+500);put(actor+500,8,1);
     world.set(actor+500,[11-i*2,1,0]);
     put(actor+300,20,actor+520);put(actor+520,8,1);
     world.set(actor+520,[11-i*2,0,0]);
     put(actor,32,384);put(actor,28,actor+600);put(actor+600,40,actor+700);put(actor+700,8,1);
+    put(actor+700,28,actor+740);
     put(actor+600,16,actor+200);
     put(actor+200,24,actor+96);
     f[(actor+200+32)/4]=-1.25;
@@ -119,8 +124,20 @@ function gameFixture(mode) {
     put(arrow,16,21);put(arrow,0,4100);put(4100,248,7390);
     callbacks[3](m,actor+600,arrow);
   };
-  return {godBusy:context.godArrowBusy,fitGun,startGun:actor=>callbacks[27](m,actor+700),grant:data=>port1.onmessage({data}),equip:()=>callbacks[13](m,960),tick,shoot,
-    bot:()=>callbacks[10](m,actors[2]),hold:(seat,on)=>on?held.add(seat):held.delete(seat),nock,draw:actor=>f[(actor+96)/4],
+  const launch=(actor,position=[0,1.8,0],speed=[18,0],arrow=actor+700)=>{
+    put(arrow,8,1);
+    put(arrow,28,arrow+40);
+    put(actor+600,40,arrow);
+    world.set(arrow,position);
+    velocity.set(arrow+40,speed);
+    shoot(actor);
+  };
+  const moveActor=(actor,x,y)=>{
+    world.set(actor+500,[x,y,0]);
+    world.set(actor+520,[x,y-1,0]);
+  };
+  return {launch,moveActor,godBusy:context.godArrowBusy,fitGun,startGun:actor=>callbacks[27](m,actor+700),grant:data=>port1.onmessage({data}),equip:()=>callbacks[13](m,960),tick,shoot,
+    bot:(actor=actors[2])=>callbacks[10](m,actor),hold:(seat,on)=>on?held.add(seat):held.delete(seat),nock,draw:actor=>f[(actor+96)/4],
     frame:context.updateArchers,hits,rows,positions,fired,retains:context.retainGodArrow,rainAction:()=>context.rainAction(928),advance:ms=>{now+=ms;},endRain:()=>callbacks[25](m,1000),ammo:actor=>u[(actor+32)/4],
     stamina:actor=>f[(actor+140)/4],actors};
 }
@@ -133,7 +150,7 @@ test('a grant exposes a separate God Arrow choice, and revoking restores the ori
   assert.deepEqual(game.hits,[]);
   game.equip();game.tick();
   assert.equal(game.ammo(first),384);assert.equal(game.ammo(second),320);
-  game.shoot(second);
+  game.launch(second);
   assert.equal(game.godBusy(second),true);
   assert.equal(game.godBusy(first),false);
   game.frame();
@@ -142,28 +159,112 @@ test('a grant exposes a separate God Arrow choice, and revoking restores the ori
   for(let i=0;i<35;i++)game.frame();
   assert.deepEqual(game.hits,[first]);
   const [tipX,tipY]=game.positions.at(-1);
-  const [prevX,prevY]=game.positions.at(-2);
-  assert.ok(tipY>=1 && prevY-tipY>Math.abs(prevX-tipX));
-  assert.equal(game.retains(second+700),false);
-  assert.equal(game.godBusy(second),false);
+  assert.ok(Math.abs(tipX-25.92)<.001 && Math.abs(tipY+3.384)<.001);
+  assert.equal(game.retains(second+700),true);
   game.grant([]);game.tick();
   assert.deepEqual(game.rows,[1,0]);
   assert.equal(game.ammo(second),384);
   game.shoot(second);game.frame();game.frame();
   assert.deepEqual(game.hits,[first]);
 });
-test('a co-op shot waits for a live enemy and never targets the other player',()=>{
-  const game=gameFixture('coop'),[first,,bot]=game.actors;
-  game.grant([{god:true},{}]);game.tick();game.equip();game.tick();game.shoot(first);game.frame();
-  assert.deepEqual(game.hits,[]);
-  for(let i=0;i<210;i++)game.frame();
-  assert.equal(game.retains(first+700),true);
-  assert.ok(game.positions.at(-1)[0]<25);
-  const visible=game.positions.length;
-  game.frame();
-  assert.ok(game.positions.length>visible);
-  game.bot();for(let i=0;i<130;i++)game.frame();
+test('a co-op shot ignores the other player and hits a bot along its launch path',()=>{
+  const game=gameFixture('coop'),[first,second,bot]=game.actors;
+  game.grant([{god:true},{}]);game.tick();game.equip();game.tick();
+  game.moveActor(second,3,1.8);
+  game.moveActor(bot,7,1.4);game.bot();
+  game.launch(first);
+  for(let i=0;i<20;i++)game.frame();
   assert.deepEqual(game.hits,[bot]);
+  assert.equal(game.retains(first+700),true);
+});
+
+test('a God Arrow pierces multiple targets at full speed',()=>{
+  const game=gameFixture('coop'),[first,,near,far]=game.actors;
+  game.grant([{god:true},{}]);game.tick();game.equip();game.tick();
+  game.moveActor(near,3,1.8);game.bot(near);
+  game.moveActor(far,6,1.8);game.bot(far);
+  game.launch(first,[0,1.8,0],[180,0]);
+  game.frame();
+  assert.deepEqual(game.hits,[near,far]);
+  assert.ok(Math.abs(game.positions[0][0]-7.2)<.001);
+  assert.equal(game.retains(first+700),true);
+});
+
+test('God Arrow follows gravity without steering toward an off-path enemy',()=>{
+  const game=gameFixture('coop'),[first,,bot]=game.actors;
+  game.grant([{god:true},{}]);game.tick();game.equip();game.tick();
+  game.moveActor(bot,7,5);game.bot();
+  game.launch(first,[0,1.8,0],[18,0]);
+  for(let i=0;i<20;i++)game.frame();
+  const [x,y]=game.positions.at(-1);
+  assert.ok(Math.abs(x-14.4)<.001 && Math.abs(y-.2)<.001);
+  for(let i=0;i<160;i++)game.frame();
+  assert.equal(game.retains(first+700),false);
+  assert.deepEqual(game.hits,[]);
+});
+
+test('God Arrow can collide while flying upward',()=>{
+  const game=gameFixture('coop'),[first,,bot]=game.actors;
+  game.grant([{god:true},{}]);game.tick();game.equip();game.tick();
+  game.moveActor(bot,7,5);game.bot();
+  game.launch(first,[7,0,0],[0,18]);
+  for(let i=0;i<12;i++)game.frame();
+  assert.deepEqual(game.hits,[bot]);
+  assert.ok(game.positions.every(([x])=>x===7));
+});
+
+test('both halves sweep against platforms from the start of the cut until the burst',()=>{
+  const game={width:100,height:100},clips=[];
+  const canvas=()=>{
+    const canvas={remove(){},setAttribute(){}};
+    const paint=new Proxy({
+      canvas,
+      rect:(...bounds)=>clips.push(bounds),
+      createRadialGradient:()=>({addColorStop(){}}),
+      getImageData:(_,__,width,height)=>({data:new Uint8ClampedArray(width*height*4).fill(255)}),
+      createImageData:(width,height)=>({data:new Uint8ClampedArray(width*height*4)})
+    },{get:(target,key)=>Reflect.has(target,key)?target[key]:()=>{}});
+    canvas.getContext=()=>paint;
+    return canvas;
+  };
+  const context={
+    document:{getElementById:()=>game,createElement:canvas,body:{append(){}}},
+    performance:{now:()=>0}
+  };
+  context.window=context;
+  vm.runInNewContext(read('gold.js'),context);
+
+  let bursts=0;
+  const view={x:0,y:0,scaleX:10,scaleY:10};
+  assert.equal(context.meltArcher({
+    impact:[50,25],direction:[0,1],view,delay:0,onExplode:()=>bursts++,
+    line:[],meshes:[{points:[[30,25],[70,25],[70,55],[30,55]],triangles:[0,1,2,0,2,3]}]
+  }),true);
+
+  const contacts=new Set();
+  const cast=(x,y,endX,endY)=>{
+    if (endY>=y) return null;
+    contacts.add(x<5?'left':'right');
+    return {fraction:.6,nx:0,ny:1};
+  };
+  context.updateGoldEffects(view,cast,.05);
+  assert.deepEqual([...contacts].sort(),['left','right']);
+  assert.equal(bursts,0);
+  const [joined,left,right]=clips;
+  assert(joined[1]>0 && joined[3]>0,'the sprite ahead of the cut is still joined');
+  assert.equal(left[3],joined[1]);
+  assert.equal(right[3],joined[1]);
+
+  for(let i=0;i<13;i++) context.updateGoldEffects(view,cast,.05);
+  contacts.clear();
+  clips.length=0;
+  context.updateGoldEffects(view,cast,.05);
+  assert.equal(clips.length,2,'only the separate halves remain after the cut');
+  for(let i=0;i<4;i++) context.updateGoldEffects(view,cast,.05);
+  assert.deepEqual([...contacts].sort(),['left','right']);
+  assert.equal(bursts,0);
+  context.updateGoldEffects(view,cast,.05);
+  assert.equal(bursts,1);
 });
 
 test('No Reload fires at full draw on each press without waiting for release',()=>{

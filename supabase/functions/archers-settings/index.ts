@@ -64,18 +64,21 @@ Deno.serve(async request => {
       const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
       return reply({ grants: await db("sync", { p_id: body.id, p_hash: hash }) });
     }
-    if (!["set", "list"].includes(body?.action)) return reply({}, 400);
+    if (!["set", "list", "grant-all"].includes(body?.action)) return reply({}, 400);
     const status = await ownerStatus(request.headers.get("authorization"));
     if (status !== 200) return reply({}, status);
     if (body.action === "list") {
       if (!Array.isArray(body.ids) || body.ids.length > 500 || !body.ids.every(isId)) return reply({}, 400);
       return reply({ games: await db("list", { p_ids: body.ids }) });
     }
-    const { id, seat, option, enabled } = body;
-    if (!isId(id) || ![0, 1].includes(seat) || !options.includes(option) || typeof enabled !== "boolean") {
+    const { id, option, enabled } = body;
+    const all = body.action === "grant-all";
+    if (!isId(id) || (!all && (!options.includes(option) || typeof enabled !== "boolean"))) {
       return reply({}, 400);
     }
-    const changed = await db("set", { p_id: id, p_seat: seat, p_option: option, p_enabled: enabled });
+    const changed = await db("set_device", {
+      p_id: id, p_options: all ? options : [option], p_enabled: all || enabled,
+    });
     return reply({}, changed ? 200 : 409);
   } catch {
     return reply({}, 503);

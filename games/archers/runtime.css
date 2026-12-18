@@ -5,7 +5,7 @@
 .archers-settings-controls > *{position:absolute;pointer-events:auto}
 .archers-settings-hitbox{padding:0;border:0;border-radius:6px;background:none;color:transparent;cursor:pointer}
 .archers-settings-hitbox:focus-visible,.archers-settings-number input:focus-visible,.archers-settings-number button:focus-visible{outline:2px solid #ffbd4f;outline-offset:2px}
-.archers-settings-number,.archers-settings-seat,.archers-settings-hitbox.archers-settings-label-fallback{
+.archers-settings-number,.archers-settings-seat,.archers-settings-empty,.archers-settings-hitbox.archers-settings-label-fallback{
   display:flex;align-items:center;gap:.3em;color:#e5e5e5;
   font:900 clamp(9px,1.55vmin,15px)/1.1 Georgia,serif;
   letter-spacing:.03em;text-align:left;text-transform:uppercase;
@@ -14,4 +14,5 @@
 .archers-settings-number input{width:4.1em;min-width:0;color:inherit;background:#292929;border:0;border-radius:4px;padding:.35em;font:inherit}
 .archers-settings-number button{padding:.45em;border:0;border-radius:4px;background:#e5e5e5;color:#434343;font:inherit;text-transform:inherit;cursor:pointer}
 .archers-settings-seat{font-weight:900;color:#ffbd4f;pointer-events:none}
+.archers-settings-empty{color:#c6c6c6;font-weight:700;pointer-events:none}
 .archers-settings-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none}

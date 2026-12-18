@@ -7,6 +7,7 @@
   const gunReady = new Set(), justNocked = new Set();
   const canvas = document.getElementById('game');
   const selected = [false, false];
+  const pvpLoadout = [];
   const soloLoadout={arrows:new Map(),selected:0,god:undefined};
   const enemies = new Set(), flying = new Map();
   const arrowScale=.72;
@@ -50,6 +51,7 @@
     for (const arrow of styles.keys()) restoreStyle(arrow);
     players.clear(); bows.clear(); regularArrows.clear(); enemies.clear();
     selected.fill(false);
+    pvpLoadout.length=0;
     if (next!=='single') soloGodSlot=soloSlots=undefined;
     activeRains.clear();spentRains.clear();
     rainCredits=rainBurst;lastRainCheck=undefined;
@@ -263,6 +265,18 @@
     }
   }
 
+  function restorePvpLoadout(seat,actor) {
+    const menu=pickers.get(seat);
+    const arrowId=pvpLoadout[seat];
+    if (!menu?.enabled || selected[seat] || arrowId===undefined || menu.restoredActor===actor) return;
+    const button=list(word(menu.listView,16)).find(button=>
+      button && word(button,8) && word(word(button,20),16)===arrowId);
+    if (!button) return;
+    menu.restoredActor=actor;
+    const equipped=word(actor,32);
+    if (!equipped || word(equipped,16)!==arrowId) engine.asm.pvpPick(menu.picker,button,0);
+  }
+
   // Solo has three native loadout slots. Equip God Arrow in the current one
   // without writing its temporary default-arrow backing ID to PlayerPrefs.
   function selectedGodSlot() {
@@ -416,7 +430,10 @@
         }
       }
       else if (selected[target]) clearGodSelection(target);
-      if (!menu.enabled || word(word(button,20),20)<=menu.score || byte(button,140)) return;
+      if (!menu.enabled) return;
+      const prefab=word(button,20);
+      if (mode==='pvp') pvpLoadout[target]=word(prefab,16);
+      if (word(prefab,20)<=menu.score || (mode!=='pvp' && byte(button,140))) return;
       const choose=mode==='coop' ? m.asm.coopPick : mode==='pvp' ? m.asm.pvpPick : m.asm.soloPick;
       choose(menu.picker,button,0);
       return;
@@ -445,6 +462,7 @@
       if (!active(0,'god')) releaseGodSlot(true);
     }
     updatePicker(seat);
+    if (mode==='pvp' && !byte(actor,92) && !byte(actor,93)) restorePvpLoadout(seat,actor);
     updateAmmo(actor,bow,seat);
     if (!options[seat] || byte(actor,92)) return;
     if (!bow || !active(seat,'reload')) return;
@@ -596,7 +614,7 @@
     if (active(players.get(actor),'reload')) chargeBow(bow);
     if (isGodArrow(actor,arrow)) {
       tintArrow(actor,arrow);
-      flying.set(arrow,{seat:players.get(actor),elapsed:0});
+      flying.set(arrow,{seat:players.get(actor)});
     } else {
       restoreStyle(arrow);
     }
@@ -693,25 +711,28 @@
     return {points,triangles};
   }
 
-  function melt(victim,out) {
+  function melt(victim,out,position,velocity,delay) {
     let cut;
-    const {asm}=engine;
+    const {asm,HEAPF32:f}=engine;
     const camera=asm.camera(0);
     if (camera && window.meltArcher) {
-      const parts=list(word(victim,16));
-      const head=project(parts[0],camera,out);
-      const pelvis=project(parts[4],camera,out);
-      if (head && pelvis) {
-        const bow=word(victim,28);
-        const helmet=word(victim,68);
-        const arrow=byte(victim,93) && word(bow,40);
-        const gear=[victim,bow,helmet,arrow].filter(part=>part && word(part,8));
-        const renderers=new Set(gear.flatMap(part=>sprites(victim,part)));
-        const meshes=Array.from(renderers,sprite=>sprite && spriteMesh(sprite,camera,out)).filter(Boolean);
-        const string=word(bow,16);
-        const line=[20,24,28].map(offset=>project(word(string,offset),camera,out)).filter(Boolean);
-        const view=effectView(camera,out);
-        cut=window.meltArcher({head,pelvis,meshes,line,view});
+      const bow=word(victim,28);
+      const helmet=word(victim,68);
+      const arrow=byte(victim,93) && word(bow,40);
+      const gear=[victim,bow,helmet,arrow].filter(part=>part && word(part,8));
+      const renderers=new Set(gear.flatMap(part=>sprites(victim,part)));
+      const meshes=Array.from(renderers,sprite=>sprite && spriteMesh(sprite,camera,out)).filter(Boolean);
+      const string=word(bow,16);
+      const line=[20,24,28].map(offset=>project(word(string,offset),camera,out)).filter(Boolean);
+      const view=effectView(camera,out);
+      f.set(position,out/4);
+      asm.project(out+16,camera,out,0);
+      cut=window.meltArcher({
+        impact:[f[out/4+4],canvas.height-f[out/4+5]],
+        direction:[velocity[0]*view.scaleX,-velocity[1]*view.scaleY],
+        meshes,line,view,delay,onExplode:playGoldExplosion
+      });
+      if (cut) {
         for (const sprite of renderers) {
           if (sprite && word(sprite,8)) asm.rendererEnabled(sprite,0,0);
         }
@@ -720,7 +741,45 @@
       }
     }
     asm.defeat(victim,0,0);
-    return cut;
+  }
+
+  function enterBounds(x,y,dx,dy,cx,cy,rx,ry,limit) {
+    let enter=0, exit=limit;
+    for (const [start,step,center,radius] of [[x,dx,cx,rx],[y,dy,cy,ry]]) {
+      if (Math.abs(step)<.00001) {
+        if (Math.abs(start-center)>radius) return;
+        continue;
+      }
+      const a=(center-radius-start)/step, b=(center+radius-start)/step;
+      enter=Math.max(enter,Math.min(a,b));
+      exit=Math.min(exit,Math.max(a,b));
+      if (exit<enter) return;
+    }
+    return enter;
+  }
+
+  function hitEnemy(flight,x,y,dx,dy,out,limit,struck) {
+    if (mode==='pvp' && nativeGame && !byte(nativeGame.game,40)) return;
+    const targets=mode==='pvp' ? players.keys() : enemies;
+    const {asm,HEAPF32:f}=engine;
+    const i=out/4;
+    let victim;
+    for (const actor of targets) {
+      if (players.get(actor)===flight.seat || struck.has(actor) || !alive(actor)) continue;
+      for (const part of list(word(actor,16))) {
+        if (!part || !word(part,8) || byte(part,104)) continue;
+        const collider=asm.partCollider(part,0);
+        if (!collider || !word(collider,8)) continue;
+        asm.colliderBounds(out,collider,0);
+        if (f[i+3]<=0 || f[i+4]<=0) continue;
+        const contact=enterBounds(x,y,dx,dy,f[i],f[i+1],f[i+3],f[i+4],limit);
+        if (contact!==undefined && contact<=limit) {
+          limit=contact;
+          victim=actor;
+        }
+      }
+    }
+    if (victim) return {victim,fraction:limit};
   }
 
   function castPlatform(out,x,y,endX,endY) {
@@ -746,142 +805,34 @@
     engine.asm.playArmorHit(sound,.46,0);
   }
 
-  function moveSplit(transform,flight,out,dt) {
-    const [x,y,z]=flight.position;
-    if (!flight.looseArrow) {
-      const direction=Math.sign(flight.velocity[0]) || 1;
-      const length=flight.tail ? Math.hypot(flight.tail.x,flight.tail.y) : .75;
-      flight.looseArrow={
-        x,y,angle:flight.heading,vx:direction*1.45,vy:2.2,spin:direction*4.2,
-        contacts:[[0,0],[-length*.5,0],[-length,0]],inverseInertia:2.3
-      };
-    }
-    const arrow=flight.looseArrow;
-    flight.cut.move(arrow,dt,(x,y,endX,endY)=>castPlatform(out,x,y,endX,endY));
-    flight.position=[arrow.x,arrow.y,z];
-    flight.velocity=[arrow.vx,arrow.vy];
-    flight.heading=arrow.angle;
-    positionFlight(transform,flight,out,dt,arrow.angle);
-  }
-
-  function follow(arrow, flight, out, dt) {
-    const {asm,HEAPF32:f}=engine;
-    const transform=asm.transform(arrow,0);
-    if (flight.cut) {
-      const cutDuration=.66;
-      const restDuration=.34;
-      const wasCutting=flight.cutTime<cutDuration;
-      flight.cutTime+=dt;
-      if (wasCutting) {
-        const time=Math.min(1,flight.cutTime/cutDuration);
-        const progress=time*(.78+.22*time);
-        const [cutX,cutY]=flight.cut.advance(progress);
-        const blend=Math.min(1,time/.30);
-        const offset=1-blend*blend*(3-2*blend);
-        const [offsetX,offsetY]=flight.cutOffset;
-        const x=cutX+offsetX*offset, y=cutY+offsetY*offset;
-        const [oldX,oldY,z]=flight.position;
-        flight.position=[x,y,z];
-        flight.velocity=[(x-oldX)/dt,(y-oldY)/dt];
-        positionFlight(transform,flight,out,dt,Math.atan2(Math.min(-.02,y-oldY),x-oldX));
-      } else {
-        moveSplit(transform,flight,out,dt);
-      }
-      if (flight.cutTime>=cutDuration+restDuration) {
-        flight.cut.explode(flight.position[0],flight.position[1]);
-        playGoldExplosion();
-        remove(arrow);
-      }
-      return;
-    }
-    const targets=mode==='pvp' ? players : enemies;
-    const previous=flight.target;
-    if (mode==='pvp' && nativeGame && !byte(nativeGame.game,40)) {
-      flight.target=undefined;
-    } else if (!targets.has(flight.target) || !alive(flight.target)) {
-      flight.target=Array.from(targets.keys()).find(p=>players.get(p)!==flight.seat && alive(p));
-    }
-    if (previous!==flight.target) flight.diving=false;
-    const index=out/4;
+  function follow(arrow,flight,out,dt,struck) {
     if (!flight.position) startFlight(arrow,flight,out);
-    flight.elapsed+=dt;
     const [x,y,z]=flight.position;
-    let [vx,vy]=flight.velocity;
-    const head=flight.target && word(word(flight.target,16),16);
-    let headX,headY,headingHint;
-    if (head && word(head,8)) {
-      asm.position(out,asm.transform(head,0),0);
-      headX=f[index];
-      headY=f[index+1];
-      const dx=headX-x;
-      const height=y-headY;
-      if (height<0) flight.diving=false;
-      if (height>=1.85 && Math.abs(dx)<.58 && vy<3.5) flight.diving=true;
-      if (flight.diving) {
-        // Ease into a steep descent instead of changing velocity at the apex.
-        const speed=Math.min(12,Math.max(8,flight.launchSpeed*.47));
-        const sideways=Math.max(-speed*.7,Math.min(speed*.7,dx*9));
-        const steer=1-Math.exp(-dt*9);
-        vx+=(sideways-vx)*steer;
-        vy+=(-speed-vy)*steer;
-        headingHint=Math.atan2(-speed,sideways);
-      } else {
-        const rise=headY+2.35-y;
-        const distance=Math.hypot(dx,rise);
-        const speed=Math.min(flight.launchSpeed,Math.max(5,distance*7));
-        const steer=1-Math.exp(-dt*(flight.elapsed<.13 ? 4 : 10));
-        vx+=(dx/Math.max(.1,distance)*speed-vx)*steer;
-        vy+=(rise/Math.max(.1,distance)*speed-vy)*steer;
-      }
-    } else {
-      const targetHeading=arenaHeading(flight.position,vx,vy,out);
-      if (targetHeading!==undefined) {
-        const heading=Math.atan2(vy,vx);
-        const correction=targetHeading-heading;
-        const error=Math.atan2(Math.sin(correction),Math.cos(correction));
-        const turn=3.6*dt;
-        const guided=heading+Math.max(-turn,Math.min(turn,error));
-        const speed=Math.hypot(vx,vy)+(10-Math.hypot(vx,vy))*Math.min(1,dt*5);
-        vx=Math.cos(guided)*speed;
-        vy=Math.sin(guided)*speed;
-      }
-      vy-=gravity*dt;
+    const [vx,vy]=flight.velocity;
+    const dx=vx*dt,dy=(vy-gravity*dt*.5)*dt;
+    const platform=castPlatform(out,x,y,x+dx,y+dy);
+    const limit=platform?.fraction ?? 1;
+
+    // Every enemy along this segment can be cut. Only terrain stops the arrow.
+    let contact;
+    while ((contact=hitEnemy(flight,x,y,dx,dy,out,limit,struck))) {
+      const {victim,fraction}=contact;
+      struck.add(victim);
+      melt(victim,out,[x+fraction*dx,y+fraction*dy,z],[vx,vy-gravity*dt*fraction],dt*fraction);
     }
-    const stepX=vx*dt, stepY=vy*dt;
-    const stepSquared=stepX*stepX+stepY*stepY;
-    if (flight.diving && headX!==undefined && vy<0 && stepSquared>0) {
-      const dx=headX-x,dy=headY-y;
-      const nearest=Math.max(0,Math.min(1,(dx*stepX+dy*stepY)/stepSquared));
-      if (Math.hypot(dx-nearest*stepX,dy-nearest*stepY)<.30) {
-        flight.position=[x+nearest*stepX,y+nearest*stepY,z];
-        flight.velocity=[vx,vy];
-        positionFlight(transform,flight,out,dt,headingHint);
-        flight.cut=melt(flight.target,out);
-        flight.cutTime=0;
-        if (flight.cut) {
-          const [cutX,cutY]=flight.cut.advance(0);
-          flight.cutOffset=[flight.position[0]-cutX,flight.position[1]-cutY];
-        } else remove(arrow);
-        return;
-      }
-    }
-    flight.position=[x+stepX,y+stepY,z];
-    flight.velocity=[vx,vy];
-    positionFlight(transform,flight,out,dt,headingHint);
+
+    flight.position=[x+limit*dx,y+limit*dy,z];
+    flight.velocity=[vx,vy-gravity*dt*limit];
+    positionFlight(engine.asm.transform(arrow,0),flight,out,dt);
+    if (platform || belowArena(flight.position,out)) remove(arrow);
   }
 
-  function arenaHeading(position,vx,vy,out) {
-    const {asm,HEAPF32:f}=engine;
-    const camera=asm.camera(0);
-    if (!camera) return;
+  function belowArena(position,out) {
+    const {asm,HEAPF32:f}=engine, camera=asm.camera(0);
+    if (!camera) return false;
     f.set(position,out/4);
     asm.project(out+16,camera,out,0);
-    const x=f[out/4+4]/canvas.width, y=f[out/4+5]/canvas.height;
-    const outside=x<.07 || x>.93 || y<.1 || y>.9;
-    const leaving=(x<.24 && vx<0) || (x>.76 && vx>0) || (y<.25 && vy<0) || (y>.8 && vy>0);
-    if (!outside && !leaving) return;
-    asm.position(out,asm.transform(camera,0),0);
-    return Math.atan2(f[out/4+1]-position[1],f[out/4]-position[0]);
+    return f[out/4+5]<-canvas.height*.45;
   }
 
   function startFlight(arrow,flight,out) {
@@ -918,10 +869,8 @@
     flight.direction=flight.tail ? Math.atan2(-flight.tail.y,-flight.tail.x) : 0;
     const launchSpeed=Math.hypot(vx,vy);
     const heading=launchSpeed>.5 ? Math.atan2(vy,vx) : flight.direction;
-    const speed=Math.min(37,Math.max(18,launchSpeed));
-    flight.launchSpeed=speed;
     flight.heading=heading;
-    flight.velocity=[Math.cos(heading)*speed,Math.sin(heading)*speed];
+    flight.velocity=[vx,vy];
     asm.getAngles(out,transform,0);
     flight.angle=f[index+2];
     const style=styles.get(arrow);
@@ -972,22 +921,23 @@
   window.updateArchers = () => {
     justNocked.clear();
     updateScore();
-    if (flying.size) {
-      const dt=Math.min(.06,engine.asm.delta(0));
-      if (dt>0) withVector(out => {
-        for (const [arrow,flight] of flying) {
-          if (!word(arrow,8)) {
-            styles.delete(arrow);
-            flying.delete(arrow);
-          } else follow(arrow,flight,out,dt);
-        }
-      },64);
-    }
-    if (window.goldEffectsActive?.()) {
+    const effects=window.goldEffectsActive?.();
+    if (!flying.size && !effects) return;
+    const dt=Math.min(.06,engine.asm.delta(0));
+    if (dt>0 && flying.size) withVector(out=>{
+      const struck=new Set();
+      for (const [arrow,flight] of flying) {
+        if (!word(arrow,8)) {
+          styles.delete(arrow);
+          flying.delete(arrow);
+        } else follow(arrow,flight,out,dt,struck);
+      }
+    },64);
+    if (effects || window.goldEffectsActive?.()) {
       const camera=engine.asm.camera(0);
       if (camera) withVector(out=>{
         const view=effectView(camera,out);
-        window.updateGoldEffects(view,(x,y,endX,endY)=>castPlatform(out,x,y,endX,endY));
+        window.updateGoldEffects(view,(x,y,endX,endY)=>castPlatform(out,x,y,endX,endY),dt);
       },64);
     }
   };

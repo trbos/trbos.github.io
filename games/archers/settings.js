@@ -180,8 +180,9 @@
       asm.destroy(object,0);
     }
     clearRows();
-    const choices=seats.map(seat=>[...Object.keys(labels),'score','wave'].filter(option=>Object.hasOwn(seat,option)));
-    const twoPlayers=mode!=='single';
+    const twoPlayers=mode==='coop' || mode==='pvp';
+    const choices=Array.from({length:twoPlayers?2:1},(_,seat)=>
+      [...Object.keys(labels),'score','wave'].filter(option=>Object.hasOwn(seats[seat] || {},option)));
     const count=twoPlayers ? Math.max(0,...choices.map(group=>group.length)) : Math.ceil((choices[0]?.length||0)/2);
     const header=twoPlayers && count>0 ? 42 : 0;
     const extra=count*76+header;
@@ -192,12 +193,19 @@
     native.extra=extra;
     const x=[-85,215];
     choices.forEach((group,seat)=>{
-      if (twoPlayers && group.length) {
+      if (header) {
         const title=document.createElement('span');
         title.className='archers-settings-seat';
         title.textContent='Player '+(seat+1);
         controls.append(title);
         rows.push({x:x[seat],y:-143,element:title});
+        if (!group.length) {
+          const empty=document.createElement('span');
+          empty.className='archers-settings-empty';
+          empty.textContent='No player switches';
+          controls.append(empty);
+          rows.push({x:x[seat],y:-156-header,element:empty});
+        }
       }
       group.forEach((option,index)=>{
         const column=twoPlayers ? seat : index%2;

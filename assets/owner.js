@@ -585,55 +585,53 @@
       const rows = [];
       for (const game of games) {
         if (!/^[0-9a-f-]{36}$/.test(game?.id) || !Object.hasOwn(modes,game.mode) || !Array.isArray(game.seats)) continue;
-        game.seats.forEach((state,seat)=>{
-          const row = document.createElement('li'), name = document.createElement('span');
-          const controls = document.createElement('div');
-          name.textContent = 'Player '+(seat+1)+' · '+modes[game.mode]+' · '+game.id.slice(0,6).toUpperCase();
-          const profile=granted[game.id];
-          const canSetProgress=game.mode==='pvp' || seat===0;
-          const grantLabels={...labels};
-          if (canSetProgress) grantLabels.score='Allow score changes';
-          if (seat===0 && game.mode!=='pvp') grantLabels.wave='Allow wave changes';
-          for (const [option,label] of Object.entries(grantLabels)) {
-            const allowed=profile?.some(grant=>grant.seat===seat && grant.option===option) ?? state[option]===true;
-            const button = document.createElement('button');
-            button.type = 'button'; button.textContent = label;
-            button.setAttribute('aria-pressed',String(allowed));
-            if (!profile) {
-              button.dataset.waitingForSettings='true';
-              button.disabled=true;
-              button.title='Player must refresh Ragdoll Archers to receive settings grants.';
-            }
-            button.addEventListener('click',()=>void run({
-              action:'grant',id:game.id,seat,option,enabled:!allowed
-            }));
-            controls.append(button);
+        const row=document.createElement('li'), name=document.createElement('span');
+        const controls=document.createElement('div');
+        name.textContent=modes[game.mode]+' · '+game.id.slice(0,6).toUpperCase();
+        const profile=granted[game.id];
+        const grantLabels={...labels,score:'Allow score changes',wave:'Allow wave changes'};
+        function grantButton(label,body,allowed) {
+          const button=document.createElement('button');
+          button.type='button';button.textContent=label;
+          if (allowed!==undefined) button.setAttribute('aria-pressed',String(allowed));
+          if (!profile) {
+            button.dataset.waitingForSettings='true';
+            button.disabled=true;
+            button.title='Player must refresh Ragdoll Archers to receive settings grants.';
           }
-          row.append(name,controls);
-          if (canSetProgress) {
-            for (const [field,label,max] of game.mode==='pvp' ? [['score','PvP score',99]] :
-              [['score','Run score',1000000],['wave','Next wave',100]]) {
-              const form=document.createElement('form');
-              form.className='archers-progress';
-              const caption=document.createElement('label');
-              caption.textContent=label;
-              const input=document.createElement('input');
-              input.type='number';input.min=field==='wave'?'1':'0';input.max=String(max);input.required=true;
-              caption.append(input);
-              const button=document.createElement('button');
-              button.type='submit';button.textContent='Set';
-              button.setAttribute('aria-label','Set '+label.toLowerCase());
-              form.append(caption,button);
-              form.addEventListener('submit',e=>{
-                e.preventDefault();
-                if (!form.reportValidity()) return;
-                void run({action:'progress',id:game.id,mode:game.mode,seat,field,value:input.valueAsNumber});
-              });
-              row.append(form);
-            }
-          }
-          rows.push(row);
-        });
+          button.addEventListener('click',()=>void run({...body,id:game.id}));
+          controls.append(button);
+        }
+        grantButton('Grant all settings',{action:'grant-all'});
+        for (const [option,label] of Object.entries(grantLabels)) {
+          const allowed=profile?.some(grant=>grant.option===option) ??
+            game.seats.some(state=>state[option]===true);
+          grantButton(label,{action:'grant',option,enabled:!allowed},allowed);
+        }
+        row.append(name,controls);
+        const fields=game.mode==='pvp'
+          ? game.seats.map((_,seat)=>[seat,'score','Player '+(seat+1)+' PvP score',99])
+          : [[0,'score','Run score',1000000],[0,'wave','Next wave',100]];
+        for (const [seat,field,label,max] of fields) {
+          const form=document.createElement('form');
+          form.className='archers-progress';
+          const caption=document.createElement('label');
+          caption.textContent=label;
+          const input=document.createElement('input');
+          input.type='number';input.min=field==='wave'?'1':'0';input.max=String(max);input.required=true;
+          caption.append(input);
+          const button=document.createElement('button');
+          button.type='submit';button.textContent='Set';
+          button.setAttribute('aria-label','Set '+label.toLowerCase());
+          form.append(caption,button);
+          form.addEventListener('submit',e=>{
+            e.preventDefault();
+            if (!form.reportValidity()) return;
+            void run({action:'progress',id:game.id,mode:game.mode,seat,field,value:input.valueAsNumber});
+          });
+          row.append(form);
+        }
+        rows.push(row);
       }
       list.replaceChildren(...rows);
     }
@@ -645,8 +643,9 @@
       pending = true;
       if (body.action !== 'list') for (const btn of list.querySelectorAll('button')) btn.disabled=true;
       try {
-        if (body.action==='grant') await settingsRequest({...body,action:'set'});
-        const result = await gameControlRequest('/archers/controls',body.action==='grant'?{action:'list'}:body);
+        const granting=body.action==='grant' || body.action==='grant-all';
+        if (granting) await settingsRequest({...body,action:body.action==='grant'?'set':'grant-all'});
+        const result = await gameControlRequest('/archers/controls',granting?{action:'list'}:body);
         if (current!==ticket) return;
         let granted={};
         if (result.games?.length) {
@@ -661,6 +660,7 @@
         }
         if (current === ticket) {
           show(result.games,granted);
+          if (body.action==='grant-all') message.textContent='All settings granted to this device.';
           if (body.action==='progress') message.textContent=body.field==='wave' ?
             'Wave '+body.value+' queued for the next spawn.' : 'Score '+body.value+' sent.';
         }

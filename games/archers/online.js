@@ -8,7 +8,7 @@
   const options = ['god','stamina','reload','arrows'];
   const allOptions = [...options,'score','wave'];
   const prefs = Object.create(null);
-  let profile, hasGrantState=false, grants = [new Set(),new Set()], legacy = [], progress, lastSettings, settingsRequest;
+  let profile, hasGrantState=false, grants = new Set(), legacy = [], progress, lastSettings, settingsRequest;
 
   function getProfile() {
     let value;
@@ -31,12 +31,12 @@
     for (let seat=0;seat<(mode==='single'?1:2);seat++) {
       const controls=Object.create(null);
       seats.push(Object.fromEntries(options.map(option=>{
-        if (!grants[seat].has(option)) return [option,!hasGrantState && legacy[seat]?.[option]===true];
+        if (!grants.has(option)) return [option,!hasGrantState && legacy[seat]?.[option]===true];
         controls[option]=enabled(seat,option);
         return [option,controls[option]];
       })));
-      if ((seat===0 || mode==='pvp') && grants[seat].has('score')) controls.score=true;
-      if (seat===0 && mode!=='pvp' && grants[0].has('wave')) controls.wave=true;
+      if ((seat===0 || mode==='pvp') && grants.has('score')) controls.score=true;
+      if (seat===0 && mode!=='pvp' && grants.has('wave')) controls.wave=true;
       settings.push(controls);
     }
     const snapshot={seats,settings,progress,mode};
@@ -60,11 +60,8 @@
       if (!result.ok) return;
       const data=await result.json();
       if (session!==id || !Array.isArray(data.grants)) return;
-      const next=[new Set(),new Set()];
-      for (const {seat,option} of data.grants) {
-        if ([0,1].includes(seat) && allOptions.includes(option)) next[seat].add(option);
-      }
-      grants=next; hasGrantState=true;
+      grants=new Set(data.grants.map(grant=>grant.option).filter(option=>allOptions.includes(option)));
+      hasGrantState=true;
       publish();
     } catch {} finally {
       clearTimeout(timeout);
@@ -74,7 +71,7 @@
 
   function applySetting(data) {
     const {seat,option,value}=data;
-    if (![0,1].includes(seat) || !grants[seat].has(option) || (mode==='single' && seat!==0)) return;
+    if (![0,1].includes(seat) || !grants.has(option) || (mode==='single' && seat!==0)) return;
     if (options.includes(option) && typeof value==='boolean') {
       const name=prefKey(seat,option);
       prefs[name]=value;

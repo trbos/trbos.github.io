@@ -133,6 +133,7 @@
       initSwitch:49478, transitionSwitch:21362,
       setParent:2179, persistObject:6059, transformPoint:7820,
       rendererActive:12349, activeInHierarchy:1966, sprite:1117,
+      partCollider:3912, colliderBounds:9211,
       spriteVertices:4950, spriteTriangles:7815, cast2D:13633,
       playExplosion:21226, playArmorHit:4364,
       typeOf:10850, components:2774, rendererEnabled:2446, initButton:21216,
