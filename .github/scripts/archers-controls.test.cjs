@@ -247,10 +247,10 @@ test('the target stays suspended during the cut, then both halves fall and colli
 
   let casts=0;
   const contacts=new Set();
-  const floor=4.16;
+  let floor=4.16;
   const cast=(x,y,endX,endY)=>{
     casts++;
-    if (y<floor || endY>=floor) return null;
+    if (y<=floor || endY>=floor) return null;
     const fraction=(y-floor)/(y-endY);
     const hitX=x+(endX-x)*fraction;
     contacts.add(hitX<5?'left':'right');
@@ -266,20 +266,37 @@ test('the target stays suspended during the cut, then both halves fall and colli
   assert.equal(right[1]+right[3],joined[1]);
 
   const startY=poses[0][5];
+  const frame=(step=.05)=>{
+    clips.length=poses.length=0;
+    context.updateGoldEffects(view,cast,step);
+  };
+  const assertAbovePlatform=()=>{
+    assert.equal(clips.length,2);
+    clips.forEach(([left,top,width,height],index)=>{
+      const [,b,,d,,y]=poses[index];
+      const lowest=y+b*left+d*top+Math.max(0,b*width)+Math.max(0,d*height);
+      assert(lowest<=100-floor*view.scaleY+.01,'the solid half stays on the platform surface');
+    });
+  };
+
   for(let i=0;i<3;i++) context.updateGoldEffects(view,cast,.05);
   assert(poses.every(pose=>Math.abs(pose[5]-startY)<.00001));
-  assert.equal(casts,0,'collision sweeps begin only after the blade has passed');
-  clips.length=poses.length=0;
-  context.updateGoldEffects(view,cast,.05);
-  assert.equal(clips.length,4,'the edges are still opening just after the arrow clears');
-  assert(poses.every(pose=>pose[5]>startY),'both halves begin falling as the opening continues');
-  clips.length=0;
-  context.updateGoldEffects(view,cast,.05);
-  assert.equal(clips.length,2,'the separate halves keep moving during the pause');
-  for(let i=0;i<5;i++) context.updateGoldEffects(view,cast,.05);
+  frame();
+  assert.equal(clips.length,4,'the edges are still opening after the arrow clears');
+  assert(poses.every(pose=>Math.abs(pose[5]-startY)<.00001),'the halves stay suspended while the seam opens');
+  frame();
+  assert.equal(clips.length,2,'both halves become fully separate before they start falling');
+  assert(poses.every(pose=>Math.abs(pose[5]-startY)<.00001));
+  assert.equal(casts,0,'physics starts only after a fully separated frame');
+  frame();
+  assert(poses.every(pose=>pose[5]>startY),'both halves fall after the cut is complete');
+  for(let i=0;i<5;i++) {
+    frame();
+    assertAbovePlatform();
+  }
   assert.deepEqual([...contacts].sort(),['left','right']);
   assert.equal(bursts,0);
-  context.updateGoldEffects(view,cast,.05);
+  frame();
   assert.equal(bursts,1);
 
   context.clearGoldMelts();
@@ -296,6 +313,20 @@ test('the target stays suspended during the cut, then both halves fall and colli
   const secondEdge=exitEdge();
   assert(secondEdge<firstEdge,'the left edge opens farther on the next frame');
   assert.equal(bursts,1);
+
+  context.clearGoldMelts();
+  // A boot can overlap the floor at impact. The simulated platform ignores
+  // outward casts that start inside it, matching the game's terrain raycast.
+  floor=4.48;
+  contacts.clear();
+  assert.equal(hit(3200,0),true);
+  frame(.06);
+  frame(.06);
+  for(let i=0;i<5;i++) {
+    frame();
+    assertAbovePlatform();
+  }
+  assert.deepEqual([...contacts].sort(),['left','right']);
 });
 
 test('No Reload fires at full draw on each press without waiting for release',()=>{

@@ -7,6 +7,7 @@
   const bloodCount=320;
   const openingDuration=.055;
   const restDuration=.34;
+  const contactSkin=.018;
   const cuts=new Set();
   const blasts=[];
   let particles=[];
@@ -95,6 +96,46 @@
     return {image,original,left,top,pixels};
   }
 
+  function outlineContacts(points,pose,cx,cy) {
+    // The points arrive in scanline order. Each occupied row contributes the
+    // outside edges of its first and last pixels to the rigid silhouette.
+    const edges=[];
+    for (let start=0;start<points.length;) {
+      const {x,y}=points[start];
+      let end=start+1;
+      while (points[end]?.y===y) end++;
+      const right=points[end-1].x+1;
+      edges.push([x,y],[right,y],[x,y+1],[right,y+1]);
+      start=end;
+    }
+    edges.sort(([ax,ay],[bx,by])=>ax-bx || ay-by);
+    const chain=ordered=>{
+      const vertices=[];
+      for (const [x,y] of ordered) {
+        while (vertices.length>=2) {
+          const [ax,ay]=vertices.at(-2),[bx,by]=vertices.at(-1);
+          if ((bx-ax)*(y-by)>(by-ay)*(x-bx)) break;
+          vertices.pop();
+        }
+        vertices.push([x,y]);
+      }
+      vertices.pop();
+      return vertices;
+    };
+    const hull=[...chain(edges),...chain(edges.reverse())].map(([px,py])=>{
+      const [x,y]=posePoint(pose,px,py);
+      return [x-cx,y-cy];
+    });
+    const contacts=[];
+    hull.forEach(([x,y],index)=>{
+      const [endX,endY]=hull[(index+1)%hull.length];
+      const dx=endX-x,dy=endY-y;
+      const count=Math.max(1,Math.ceil(Math.hypot(dx,dy)/.14));
+      for (let i=0;i<count;i++) contacts.push([x+dx*i/count,y+dy*i/count]);
+    });
+    return contacts;
+  }
+
   function sampleHalves(cut,pixels) {
     const {width,height}=cut.image;
     const left=[],right=[];
@@ -109,20 +150,18 @@
     return [left,right].flatMap((points,index)=>{
       if (!points.length) return [];
       const side=index===0 ? -1 : 1;
-      const top=[],bottom=[];
       let sumX=0,sumY=0;
-      for (const point of points) {
-        sumX+=point.x;
-        sumY+=point.y;
-        const column=Math.floor(point.x/Math.max(1,width/8));
-        top[column]??=point;
-        bottom[column]=point;
+      for (const {x,y} of points) {
+        sumX+=x+.5;
+        sumY+=y+.5;
       }
-      const origin=posePoint(cut.pose,sumX/points.length,sumY/points.length);
+      const offset=halfOffset(cut,side);
+      const [cx,cy]=posePoint(cut.pose,sumX/points.length,sumY/points.length);
+      const origin=[cx+offset[0],cy+offset[1]];
+      const contacts=outlineContacts(points,cut.pose,cx,cy);
       return [{
-        side,origin,offset:halfOffset(cut,side),
+        side,origin,offset,contacts,
         x:origin[0],y:origin[1],angle:0,vx:0,vy:0,spin:0,
-        contacts:[...top.filter(Boolean),...bottom.filter(Boolean)],
         samples:Array.from({length:248},()=>points[Math.floor(Math.random()*points.length)])
       }];
     });
@@ -219,6 +258,9 @@
   }
 
   function openingState(cut,elapsed) {
+    if (elapsed>=cut.motion.duration+openingDuration) {
+      return {depth:cut.image.height,amount:1,tip:1};
+    }
     return {
       depth:cutDepth(cut,bladeProgress(cut,elapsed-openingDuration)),
       amount:Math.min(1,elapsed/openingDuration),
@@ -226,58 +268,82 @@
     };
   }
 
-  function contactOffset(cut,half,point,opening,angle) {
-    const [x,y]=posePoint(cut.pose,point.x,point.y);
-    const height=cut.image.height;
-    const amount=point.y<=opening.depth ? opening.amount :
-      opening.amount+(opening.tip-opening.amount)*(point.y-opening.depth)/(height-opening.depth);
-    return rotate(x-half.origin[0]+half.offset[0]*amount,
-      y-half.origin[1]+half.offset[1]*amount,angle);
+  function bounceHalf(half,hit,rx,ry) {
+    const {nx,ny}=hit;
+    const arm=rx*ny-ry*nx;
+    const inverseInertia=1.9;
+    const closing=half.vx*nx+half.vy*ny+half.spin*arm;
+    if (closing>=0) return;
+    const restitution=closing<-.7 ? .32 : 0;
+    const impulse=-(1+restitution)*closing/(1+arm*arm*inverseInertia);
+    half.vx=(half.vx+impulse*nx)*.9;
+    half.vy=(half.vy+impulse*ny)*.9;
+    half.spin=(half.spin+impulse*arm*inverseInertia)*.88;
   }
 
-  function moveHalf(cut,half,dt,from,to,cast) {
-    const {x,y,angle,vx,spin}=half;
-    const vy=half.vy-gravity*dt;
-    const dx=vx*dt,dy=vy*dt,turn=spin*dt;
-    let impact,lever;
+  function separateHalf(half,cast) {
+    // The sprite can start with its feet inside a platform. Raycasts that
+    // start at those feet won't report the surface, so check out from its centre.
+    let contact;
     for (const point of half.contacts) {
-      const [startX,startY]=contactOffset(cut,half,point,from,angle);
-      const [endX,endY]=contactOffset(cut,half,point,to,angle+turn);
-      const hit=cast(x+startX,y+startY,x+dx+endX,y+dy+endY);
-      if (hit && (!impact || hit.fraction<impact.fraction)) {
-        impact=hit;
-        lever=[startX+(endX-startX)*hit.fraction,startY+(endY-startY)*hit.fraction];
-      }
+      const [rx,ry]=rotate(...point,half.angle);
+      const x=half.x+rx,y=half.y+ry;
+      const hit=cast(half.x,half.y,x,y);
+      if (!hit) continue;
+      const depth=contactSkin+(hit.x-x)*hit.nx+(hit.y-y)*hit.ny;
+      if (depth>(contact?.depth ?? 0)) contact={hit,depth,rx,ry};
     }
-    const fraction=impact?.fraction ?? 1;
+    if (!contact) return;
+    const {hit,depth,rx,ry}=contact;
+    half.x+=hit.nx*depth;
+    half.y+=hit.ny*depth;
+    bounceHalf(half,hit,rx,ry);
+  }
+
+  function moveHalf(half,dt,cast) {
+    const {x,y,angle,vx,spin}=half;
+    half.vy-=gravity*dt;
+    const dx=vx*dt,dy=half.vy*dt,turn=spin*dt;
+    let contact;
+    for (const point of half.contacts) {
+      const [rx,ry]=rotate(...point,angle);
+      const [endX,endY]=rotate(...point,angle+turn);
+      const sx=dx+endX-rx,sy=dy+endY-ry;
+      const distance=Math.hypot(sx,sy);
+      if (distance<.001) continue;
+      const backup=contactSkin/distance;
+      const hit=cast(x+rx-sx*backup,y+ry-sy*backup,x+rx+sx,y+ry+sy);
+      if (!hit || sx*hit.nx+sy*hit.ny>=0) continue;
+      const fraction=Math.max(0,hit.fraction*(1+backup)-backup);
+      if (fraction<(contact?.fraction ?? 1)) contact={hit,fraction,point};
+    }
+    const fraction=contact?.fraction ?? 1;
     half.x+=dx*fraction;
     half.y+=dy*fraction;
     half.angle+=turn*fraction;
-    half.vy=vy;
-    if (impact) {
-      const {nx,ny}=impact;
-      const arm=lever[0]*ny-lever[1]*nx;
-      const inverseInertia=1.9;
-      const closing=Math.min(0,vx*nx+vy*ny+spin*arm);
-      const impulse=-1.42*closing/(1+arm*arm*inverseInertia);
-      half.x+=nx*.018;
-      half.y+=ny*.018;
-      half.vx=(vx+impulse*nx)*.9;
-      half.vy=(vy+impulse*ny)*.9;
-      half.spin=(spin+impulse*arm*inverseInertia)*.88;
+    if (contact) {
+      const {hit,point}=contact;
+      half.x+=hit.nx*contactSkin;
+      half.y+=hit.ny*contactSkin;
+      bounceHalf(half,hit,...rotate(...point,half.angle));
     }
+    separateHalf(half,cast);
   }
 
   function moveCut(cut,dt,cast) {
-    const {duration}=cut.motion;
-    const end=duration+restDuration;
-    const release=Math.max(duration,cut.elapsed);
-    cut.elapsed=Math.min(end,cut.elapsed+dt);
+    const release=cut.motion.duration+openingDuration;
+    const end=release+restDuration;
+    const previous=cut.elapsed;
+    // Draw one fully opened frame at the impact pose before releasing the halves.
+    cut.elapsed=Math.min(previous<release ? release : end,previous+dt);
     const progress=bladeProgress(cut,cut.elapsed);
     if (progress>cut.progress) advanceCut(cut,progress);
-    if (cut.elapsed>release) {
-      const from=openingState(cut,release), to=openingState(cut,cut.elapsed);
-      for (const half of cut.halves) moveHalf(cut,half,cut.elapsed-release,from,to,cast);
+    if (previous>=release) {
+      const time=cut.elapsed-previous;
+      const steps=Math.ceil(time/.02);
+      for (let step=0;step<steps;step++) {
+        for (const half of cut.halves) moveHalf(half,time/steps,cast);
+      }
     }
     if (cut.elapsed===end) explodeCut(cut);
   }
