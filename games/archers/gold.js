@@ -5,7 +5,6 @@
   const gravity=20;
   const blood=['#80221d','#a82a23','#ca3b2d'];
   const bloodCount=320;
-  const cutDuration=.66;
   const restDuration=.34;
   const cuts=new Set();
   const blasts=[];
@@ -180,13 +179,26 @@
     cut.progress=progress;
   }
 
+  function cutMotion(direction,fall,distance) {
+    const speed=Math.hypot(...direction);
+    const acceleration=speed>0 ? fall*direction[1]/speed : 0;
+    const exitSpeedSquared=speed*speed+2*acceleration*distance;
+    // A grazing arrow near its apex can turn before reaching the far edge.
+    // Finish that slice at its impact speed so the effect can still resolve.
+    if (exitSpeedSquared<0 || speed<.01) {
+      const impactSpeed=Math.max(speed,.01,fall*.1);
+      return {speed:impactSpeed,acceleration:0,duration:distance/impactSpeed};
+    }
+    return {speed,acceleration,duration:2*distance/(speed+Math.sqrt(exitSpeedSquared))};
+  }
+
   function moveCut(cut,dt) {
-    const end=cutDuration+restDuration;
+    const {duration,speed,acceleration}=cut.motion;
+    const end=duration+restDuration;
     const elapsed=Math.min(end,cut.elapsed+dt);
     cut.elapsed=elapsed;
     if (elapsed<=0) return;
-    const time=Math.min(1,elapsed/cutDuration);
-    const progress=time*(.78+.22*time);
+    const progress=elapsed>=duration ? 1 : (speed+acceleration*elapsed*.5)*elapsed/(cut.image.height-cut.start);
     if (progress>cut.progress) advanceCut(cut,progress);
     if (elapsed===end) explodeCut(cut);
   }
@@ -372,7 +384,7 @@
   };
 
   window.meltArcher=shot=>{
-    const {impact,direction,view,delay,onExplode}=shot;
+    const {impact,direction,view,gravity,delay,onExplode}=shot;
     const angle=Math.atan2(direction[1],direction[0])-Math.PI/2;
     const capture=goldImprint(shot,angle);
     if (!capture) return;
@@ -391,6 +403,7 @@
     ];
     const cut={
       ...imprint,pose,angle,origin,spreadRadius,seam,start,
+      motion:cutMotion(direction,gravity*view.scaleY,image.height-start),
       progress:0,emitted:0,elapsed:-delay,onExplode,
       tint:makeCanvas(image.width,image.height).getContext('2d'),
       blend:makeCanvas(image.width,image.height).getContext('2d')

@@ -724,7 +724,7 @@
       cut=window.meltArcher({
         impact:[f[out/4+4],canvas.height-f[out/4+5]],
         direction:[velocity[0]*view.scaleX,-velocity[1]*view.scaleY],
-        meshes,line,view,delay,onExplode:playGoldExplosion
+        meshes,line,view,gravity,delay,onExplode:playGoldExplosion
       });
       if (cut) {
         for (const sprite of renderers) {

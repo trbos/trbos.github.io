@@ -215,7 +215,7 @@ test('God Arrow can collide while flying upward',()=>{
   assert.ok(game.positions.every(([x])=>x===7));
 });
 
-test('the progressive cut stays suspended until the delayed burst',()=>{
+test('the suspended cut advances with the arrow before the delayed burst',()=>{
   const game={width:100,height:100},clips=[],poses=[];
   const canvas=()=>{
     const canvas={remove(){},setAttribute(){}};
@@ -240,7 +240,7 @@ test('the progressive cut stays suspended until the delayed burst',()=>{
   let bursts=0;
   const view={x:0,y:0,scaleX:10,scaleY:10};
   assert.equal(context.meltArcher({
-    impact:[50,25],direction:[0,1],view,delay:0,onExplode:()=>bursts++,
+    impact:[50,25],direction:[0,160],view,gravity:5,delay:.02,onExplode:()=>bursts++,
     line:[],meshes:[{points:[[30,25],[70,25],[70,55],[30,55]],triangles:[0,1,2,0,2,3]}]
   }),true);
 
@@ -249,16 +249,18 @@ test('the progressive cut stays suspended until the delayed burst',()=>{
   context.updateGoldEffects(view,cast,.05);
   assert.equal(bursts,0);
   const [joined,left,right]=clips;
-  assert(joined[1]>0 && joined[3]>0,'the sprite ahead of the cut is still joined');
+  const travel=.03*160+.5*50*.03**2;
+  assert.ok(Math.abs(joined[1]-(2+travel))<.00001);
+  assert(joined[3]>0,'the sprite ahead of the cut is still joined');
   assert.equal(left[3],joined[1]);
   assert.equal(right[3],joined[1]);
 
   const startY=poses[0][5];
-  for(let i=0;i<13;i++) context.updateGoldEffects(view,cast,.05);
+  for(let i=0;i<3;i++) context.updateGoldEffects(view,cast,.05);
   clips.length=0;
   context.updateGoldEffects(view,cast,.05);
   assert.equal(clips.length,2,'only the separated halves remain after the cut');
-  for(let i=0;i<4;i++) context.updateGoldEffects(view,cast,.05);
+  for(let i=0;i<6;i++) context.updateGoldEffects(view,cast,.05);
   assert(poses.every(pose=>Math.abs(pose[5]-startY)<.00001));
   assert.equal(casts,0);
   assert.equal(bursts,0);
